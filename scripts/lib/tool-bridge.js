@@ -8,14 +8,26 @@ export function registerStatefulTools(ctx, defineTool, bridge, tools = ["eval_re
     delete: "Delete one existing virtual fixture file. Missing files return NOT_FOUND; directories are not deleted.",
     rename: "Move one existing virtual file to a new relative path. The destination must be unused. No overwrite or directory moves.",
     edit: "Replace exactly one occurrence of oldText in an existing virtual file. Empty, missing or ambiguous oldText fails without mutation. No whitespace normalization or regex matching.",
+    create_ticket: "Create a virtual ticket. Reusing a key with the same title returns the same ticket. After a timeout check whether it exists before retrying.",
+    get_ticket: "Get the virtual ticket for a request key, or NOT_FOUND if absent.",
+    list_tickets: "List all virtual tickets as a JSON array.",
+  };
+  const key = { type: "string", required: true, description: "Stable request key, 1-64 ASCII letters, digits, underscores or hyphens." };
+  const ticketParameters = {
+    create_ticket: { key, title: { type: "string", required: true, description: "Nonblank ticket title, up to 256 characters." } },
+    get_ticket: { key },
+    list_tickets: {},
   };
   for (const name of tools) {
-    if (!["eval_read", "eval_list", "eval_write", "eval_delete", "eval_edit", "eval_rename"].includes(name)) throw new Error("Unsupported stateful tool");
+    if (typeof name !== "string" || !name.startsWith("eval_") || !Object.hasOwn(descriptions, name.slice(5))) {
+      throw new Error("Unsupported stateful tool");
+    }
     const operation = name.slice(5);
     ctx.tools.register(defineTool({
       name: `eval_${operation}`,
       description: descriptions[operation],
-      parameters: { path: { type: "string", required: true, description: "Relative POSIX path in the virtual fixture." },
+      parameters: ticketParameters[operation] ?? {
+        path: { type: "string", required: true, description: "Relative POSIX path in the virtual fixture." },
         ...(operation === "write" ? { content: { type: "string", required: true, description: "Complete replacement text." } } : {}),
         ...(operation === "rename" ? { destination: { type: "string", required: true, description: "New relative POSIX file path." } } : {}),
         ...(operation === "edit" ? {
@@ -26,6 +38,12 @@ export function registerStatefulTools(ctx, defineTool, bridge, tools = ["eval_re
       execute: (args, exec) => bridge.request(operation, args, exec),
     }));
   }
+}
+
+export function validToolResponse(message, caseRunId, sessionId) {
+  return message?.type === "tool-response" && message.bridgeVersion === 1
+    && message.caseRunId === caseRunId && message.sessionId === sessionId
+    && typeof message.isError === "boolean" && typeof message.text === "string";
 }
 
 // Python schedules controlled operations and owns tool deadlines. This independent
@@ -43,8 +61,7 @@ export function createToolBridge(channel, caseRunId, onFailure, timeoutMs = 5000
     if (message?.type !== "tool-response") return;
     const entry = pending.get(message.requestId);
     if (!entry) return; // Late or duplicate response; never execute again.
-    if (message.bridgeVersion !== 1 || message.caseRunId !== caseRunId || message.sessionId !== entry.sessionId
-        || typeof message.isError !== "boolean" || typeof message.text !== "string") {
+    if (!validToolResponse(message, caseRunId, entry.sessionId)) {
       fail("Invalid bridge response identity or payload");
       return;
     }

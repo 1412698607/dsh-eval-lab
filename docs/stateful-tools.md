@@ -1,8 +1,10 @@
 # M3.3 状态化工具与实时桥接
 
+147 增加可选的[虚拟工单服务](ticket-recovery.md)。版本 2 用例声明 `stateful.ticketService` 时须单独启用 `eval_create_ticket`、`eval_get_ticket`、`eval_list_tickets`，`files` 与 `transientReadFailures` 均须为 `{}`。文件工具与工单工具分开配置，沿用同一套接纳预算、延迟、期限和取消规则。未声明服务的用例保留原文件行为和快照字段。工单演示使用 `npm.cmd run demo:recovery`，无需模型。
+
 143新增可选[任务内受控工具次数预算](tool-call-budget.md)：`budget.maxToolCalls`只允许版本2的stateful用例，所有启用工具共用接纳计数；第N+1次合法新请求在副作用前拒绝并触发受控停止。失败 / 超时 / 取消不退次数，重复请求不重复扣减，已完成修改不回滚。以下既有工具期限、错误与历史验收继续保留。
 
-更新：2026 年 11 月 2 日，Asia/Shanghai。插件保持 0.1.2；caseFormatVersion 兼容 1 / 2；evidence / evaluation 保持 2，录制协议不变。094 新增可选虚拟写入、工具期限与最终状态证据，096 增加单文件删除与唯一原文编辑，历史读取验收保留。
+更新于 2026 年 12 月 13 日，Asia/Shanghai。插件保持 0.1.2，caseFormatVersion 兼容 1 / 2，新任务 evidence / evaluation 保持 2，录制协议不变。094 新增可选虚拟写入、工具期限与最终状态证据，096 增加单文件删除与唯一原文编辑，历史读取验收保留。
 
 ## 运行
 
@@ -45,11 +47,13 @@ python -m dsh_eval --case fixtures/evaluation/retry-read.case.json --run
 
 ```text
 Harness 注册工具体 → fork IPC → Node case-host stdout JSONL
-  → Python supervise → StatefulEnvironment.submit / poll → handle
+  → Python supervise → StatefulEnvironment.submit / poll → _execute
   → Node stdin JSONL → fork IPC → 原工具 Promise → Harness 正常记录工具结果
 ```
 
-请求字段：type=tool-request、bridgeVersion=1、唯一 requestId、caseRunId、sessionId、operation=read/list/write/delete/edit。读取 / 列举 / 删除 arguments={path}，写入 arguments={path,content}，编辑 arguments={path,oldText,newText}。响应字段：type=tool-response、bridgeVersion=1、同一组三个身份字段、isError 布尔值、text 字符串。sessionId 先由真实 agent/created selection 消息绑定；Node 和 Python 都校验关联，不能把其他会话请求混入当前环境。取消帧为 tool-cancel，保留版本及三个身份字段，无 operation / arguments。
+请求携带 `type=tool-request`、`bridgeVersion=1`、唯一 requestId、caseRunId、sessionId、operation 和 arguments。operation 取启用工具去掉 `eval_` 的名称。文件环境支持 read / list / delete 的 `{path}`、write 的 `{path,content}`、edit 的 `{path,oldText,newText}` 和 rename 的 `{path,destination}`。工单环境支持 create_ticket 的 `{key,title}`、get_ticket 的 `{key}` 和 list_tickets 的 `{}`。
+
+响应携带 `type=tool-response`、`bridgeVersion=1`、同一组三个身份字段、isError 布尔值、text 字符串。sessionId 先由真实 agent/created selection 消息绑定，Node 和 Python 都校验关联。取消帧为 tool-cancel，保留版本及三个身份字段，无 operation / arguments。
 
 Python 校验后调度一次操作，就绪后同步提交内存状态；延迟不会 sleep 或阻塞监督循环。同 requestId、同完整请求等待原操作或返回缓存响应，不再次消耗故障 / 延迟次数；同 ID 不同内容拒绝。缓存仅在本次内存环境存活，不提供进程重启恢复或持久化去重。模型重试会产生新 requestId，因而进行下一次操作。
 

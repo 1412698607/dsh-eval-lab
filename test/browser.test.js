@@ -556,6 +556,31 @@ test("confirmation token cards show the saved rule, literal texts and verdict wi
   }
 });
 
+test("ticket recovery cards show the business target, explain a blind retry and locate its result", async () => {
+  const artifact = diagnosticResult(), requests = [];
+  const identity = { id: "recovery", type: "ticket_recovery" };
+  const target = { key: "request-001", title: "Replace keyboard" };
+  artifact.data.case.assertions = [{ ...identity, ...target }];
+  artifact.data.assertions.results = [{ ...identity, outcome: "failed", actual: { path: "blind_retry", ticketCount: 1,
+    outcomes: ["timeout_after_commit", "deduplicated"] }, evidence: [
+    { callSeq: 2, resultSeq: 3 }, { callSeq: 4, resultSeq: 5 }, { answerSeq: 6 }] }];
+  artifact.data.assertionDiagnostics = { assertionDiagnosticsFormatVersion: 1, results: [
+    { ...identity, outcome: "failed", reasonCode: "ticket_blind_retry" }] };
+  const get = await openDiagnostic((path) => path.includes("seq=") ? { kind: "trace", links: [], offset: 0, nextOffset: null,
+    focus: { seq: 5, line: 1 }, rows: [{ line: 1, data: { event: { seq: 5, type: "tool/result" } } }] } : artifact, requests);
+  const card = descendants(section(get, "断言诊断 · 失败优先"), "article")[0];
+  assert.match(card.textContent, /^recovery 未通过/);
+  assert.match(card.textContent, /未查明原工单状态就重试（ticket_blind_retry）/);
+  assert.deepEqual(JSON.parse(descendants(card, "pre")[0].textContent), { ...target, ticketCount: 1 });
+  assert.match(card.textContent, /deduplicated/);
+  findButton(card, "工具返回 · seq 5").trigger("click");
+  await new Promise(setImmediate);
+  const query = new URLSearchParams(requests.at(-1).split("?")[1]);
+  assert.equal(query.get("seq"), "5");
+  assert.equal(query.get("id"), artifact.assertionTrace.id);
+  assert.match(get("detail").textContent, /已定位 seq 5/);
+});
+
 test("environment state cards show exact saved expected and actual files", async () => {
   const artifact = diagnosticResult();
   artifact.data.case.assertions = [{ id: "state", type: "environment_files", equals: { "result.txt": "done\n", "guard.txt": "keep" } }];

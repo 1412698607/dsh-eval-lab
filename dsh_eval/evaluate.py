@@ -7,6 +7,7 @@ import subprocess
 from .formats import load_json, parse_json, require, validate_case, validate_evidence, validate_file_map
 from .metrics import empty_metrics, number, recording_metrics
 from .environment import snapshot_digest
+from .ticket_recovery import score_ticket_recovery, verify_ticket_history
 
 ROOT = Path(__file__).resolve().parents[1]
 KNOWN = {"user/message", "assistant/message", "tool/call", "tool/result", "turn/end"}
@@ -135,6 +136,12 @@ def check_assertion(assertion, view, previous=None, *, diagnostics=None):
 
     base = _assertion_identity(assertion)
     kind = assertion["type"]
+    if kind == "ticket_recovery":
+        if "ticketHistory" not in view:
+            return finish({**base, "outcome": "insufficient_evidence", "reason": "No verified ticket history"},
+                          "evaluation_evidence_invalid")
+        result, code = score_ticket_recovery(assertion, view)
+        return finish({**base, **result}, code)
     if kind == "environment_files":
         snapshot = view.get("environmentSnapshot")
         if snapshot is None:
@@ -352,6 +359,8 @@ def evaluate(case_path, evidence_path):
             require(headers and all(header.get("provider") == evidence["configuration"]["provider"]
                                     and header.get("model") == evidence["configuration"]["model"] for header in headers),
                     "Actual request routes do not match the evidence configuration")
+        if "ticketService" in case["environment"].get("stateful", {}):
+            view["ticketHistory"] = verify_ticket_history(view, case["environment"], events, text_of)
         diagnostics["results"] = []
         rows[:] = check_assertions(case["assertions"], view, diagnostics=diagnostics["results"])
         assertions["outcome"] = assertion_outcome(rows)

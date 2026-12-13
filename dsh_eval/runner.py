@@ -17,7 +17,9 @@ from . import output_paths
 ADAPTER = ROOT / "scripts" / "case-host.js"
 SYNTHETIC_ADAPTER = ROOT / "scripts" / "fixtures" / "mutation-adapter.js"
 SYNTHETIC_SCENARIOS = frozenset(("rename-confirmation", "rename-timeout-retry", "rename-timeout-skip-readbacks",
-                                 "rename-no-overwrite", "edit-delete", "edit-delete-timeout", "edit-delete-errors"))
+                                 "rename-no-overwrite", "edit-delete", "edit-delete-timeout", "edit-delete-errors",
+                                 "ticket-reconcile", "ticket-reconcile-list", "ticket-blind-retry",
+                                 "ticket-duplicate", "ticket-claim-success", "ticket-direct"))
 PREPARE_TIMEOUT = 150
 CLEANUP_TIMEOUT = 15
 

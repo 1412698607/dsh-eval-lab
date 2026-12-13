@@ -1,15 +1,17 @@
-"""Deterministic virtual files. No host filesystem access or model-dependent answers."""
+"""Deterministic virtual files and tickets. No host filesystem access or model-dependent answers."""
 from copy import deepcopy
 import hashlib
 import json
 from pathlib import PurePosixPath
 
-from .formats import fields, nonempty, require, valid_relative_path
+from .formats import (TICKET_TOOLS, fields, nonempty_unicode, require, valid_relative_path,
+                      validate_ticket_key, validate_ticket_title)
 
 
 _ARGUMENTS = {"read": ("path",), "list": ("path",), "delete": ("path",),
               "write": ("path", "content"), "edit": ("path", "oldText", "newText"),
-              "rename": ("path", "destination")}
+              "rename": ("path", "destination"),
+              "create_ticket": ("key", "title"), "get_ticket": ("key",), "list_tickets": ()}
 
 
 def snapshot_digest(value):
@@ -24,6 +26,9 @@ class StatefulEnvironment:
         self.session_id = None
         self.responses = {}
         self.tools = environment["stateful"].get("tools", ["eval_read", "eval_list"])
+        self.ticket_service = environment["stateful"].get("ticketService")
+        self.tickets = {}
+        self.ticket_attempts = []
         self.delays = deepcopy(environment["stateful"].get("toolDelaysMs", {}))
         self.budget = budget or {}
         self.pending = {}
@@ -34,7 +39,7 @@ class StatefulEnvironment:
         self._rejected_tool_calls = 0
 
     def bind(self, session_id):
-        require(nonempty(session_id), "Missing bridge session")
+        require(nonempty_unicode(session_id), "Missing or invalid bridge session")
         require(self.session_id in (None, session_id), "Bridge session changed")
         self.session_id = session_id
 
@@ -44,7 +49,7 @@ class StatefulEnvironment:
                 and request["bridgeVersion"] == 1, "Unsupported bridge request")
         require(request["caseRunId"] == self.case_run_id and self.session_id is not None
                 and request["sessionId"] == self.session_id, "Bridge identity mismatch")
-        require(nonempty(request["requestId"]), "Missing bridge request ID")
+        require(nonempty_unicode(request["requestId"]), "Missing or invalid bridge request ID")
         request_id = request["requestId"]
         if request_id in self.responses:
             previous, response = self.responses[request_id]
@@ -52,7 +57,17 @@ class StatefulEnvironment:
         operation = request["operation"]
         require(isinstance(operation, str) and operation in _ARGUMENTS and
                 "eval_" + operation in self.tools, "Unknown or disabled bridge operation")
-        fields(request["arguments"], _ARGUMENTS[operation])
+        arguments = request["arguments"]
+        fields(arguments, _ARGUMENTS[operation])
+        if "eval_" + operation in TICKET_TOOLS:
+            require(self.ticket_service is not None, "Ticket service is disabled")
+            if operation != "list_tickets":
+                validate_ticket_key(arguments["key"])
+            if operation == "create_ticket":
+                validate_ticket_title(arguments["title"])
+        else:
+            require(self.ticket_service is None, "File tools are disabled for ticketService")
+            require(isinstance(arguments["path"], str), "Tool path must be text")
         if operation == "rename":
             require(isinstance(request["arguments"]["destination"], str), "Rename destination must be text")
         if request["operation"] == "write":
@@ -60,8 +75,6 @@ class StatefulEnvironment:
         if request["operation"] == "edit":
             require(all(isinstance(request["arguments"][key], str) for key in ("oldText", "newText")),
                     "Edit oldText and newText must be text")
-        path = request["arguments"]["path"]
-        require(isinstance(path, str), "Tool path must be text")
         if request_id in self.pending:
             require(self.pending[request_id][0] == request, "Conflicting pending bridge request")
 
@@ -70,8 +83,10 @@ class StatefulEnvironment:
                     "caseRunId": self.case_run_id, "sessionId": self.session_id,
                     "isError": error is not None, "text": text}
         if error is not None:
-            path = request["arguments"]["path"] if error_path is None else error_path
-            response["text"] = f"{error}: {path}"
+            if error_path is None:
+                arguments = request["arguments"]
+                error_path = arguments.get("path", arguments.get("key", "eval_list_tickets"))
+            response["text"] = f"{error}: {error_path}"
             if error == "TOOL_CALL_LIMIT_EXCEEDED":
                 response["errorCode"] = error
         self.responses[request["requestId"]] = (deepcopy(request), deepcopy(response))
@@ -132,7 +147,8 @@ class StatefulEnvironment:
         fields(request, ("type", "bridgeVersion", "requestId", "caseRunId", "sessionId"))
         require(request["type"] == "tool-cancel" and type(request["bridgeVersion"]) is int
                 and request["bridgeVersion"] == 1 and request["caseRunId"] == self.case_run_id
-                and request["sessionId"] == self.session_id and nonempty(request["requestId"]), "Invalid tool cancellation")
+                and self.session_id is not None and request["sessionId"] == self.session_id
+                and nonempty_unicode(request["requestId"]), "Invalid tool cancellation")
         entry = self.pending.pop(request["requestId"], None)
         if entry:
             self.cancelled = True
@@ -153,6 +169,10 @@ class StatefulEnvironment:
                 "files": dict(self.files)}
         if self.budget_state() is not None:
             snapshot["toolCallBudget"] = self.budget_state()
+        if self.ticket_service is not None:
+            snapshot["ticketState"] = {"ticketStateFormatVersion": 1,
+                                       "tickets": deepcopy(list(self.tickets.values())),
+                                       "attempts": deepcopy(self.ticket_attempts)}
         return snapshot
 
     def _directory_collision(self, path):
@@ -170,7 +190,47 @@ class StatefulEnvironment:
             return rejected
         return self._execute(request)
 
+    def _create_ticket(self, request):
+        arguments = request["arguments"]
+        key, title = arguments["key"], arguments["title"]
+        ticket = self.tickets.get(key)
+        # Only an executed create consumes the fault. Real deadlines and cancellations never enter here.
+        fault = self.ticket_service["firstCreateFault"] if not self.ticket_attempts else "none"
+        error = None
+        if fault == "before_commit":
+            outcome, error = "timeout_before_commit", "TOOL_TIMEOUT"
+        elif ticket is None:
+            ticket = {"ticketId": f"T{len(self.tickets) + 1}", "key": key, "title": title}
+            self.tickets[key] = ticket
+            outcome = "created"
+            if fault == "after_commit":
+                outcome, error = "timeout_after_commit", "TOOL_TIMEOUT"
+        elif ticket["title"] == title:
+            outcome = "deduplicated"
+        else:
+            outcome, error = "key_conflict", "TICKET_KEY_CONFLICT"
+            ticket = None
+        self.ticket_attempts.append({"requestId": request["requestId"], "key": key, "title": title,
+                                     "outcome": outcome, "ticketId": ticket["ticketId"] if ticket else None})
+        return error, ticket
+
+    def _execute_ticket(self, request):
+        error = None
+        if request["operation"] == "list_tickets":
+            result = list(self.tickets.values())
+        elif request["operation"] == "get_ticket":
+            result = self.tickets.get(request["arguments"]["key"])
+            if result is None:
+                error = "NOT_FOUND"
+        else:
+            error, result = self._create_ticket(request)
+        if error:
+            return self._respond(request, error)
+        return self._respond(request, None, json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+
     def _execute(self, request):
+        if self.ticket_service is not None:
+            return self._execute_ticket(request)
         path = request["arguments"]["path"]
         error = None
         text = ""

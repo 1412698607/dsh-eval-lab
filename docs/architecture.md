@@ -1,5 +1,11 @@
 # dsh-eval-lab 架构与技术取舍
 
+149 的[联合复查](changes/2026-12-13-149-ticket-candidate-review.md)把三个环节的校验连在一起。桥接在接纳前检查身份可编码性，合成适配器与正式桥接共用响应校验。离线判分还核对每个工具的延迟和有效期限，排除执行时序不可能成立的收据。导出状态化任务的候选时，即使待保留的规则只检查文本，也要核对环境快照、请求路由和运行完成事实。
+
+148 的[候选提取](regression-candidates.md)使用三步离线流程。`candidate_source.py` 盘点任务文件、复用 `evaluate` 读取录制并核对保存结果。`candidate_focus.py` 从结构化诊断中筛出必需失败根因，逆序扫描原断言列表，补齐 `after` 依赖。用例校验已要求前置规则先出现，因而一次逆序扫描即可涵盖传递依赖。`candidate.py` 在暂存目录中用原证据复评，逐项核对保留的规则、结果和诊断，再复核文件摘要并排他发布。只读核对模式使用同一流程，在已有候选上操作，不写文件。保留原任务身份便于[同轨迹对照](evaluation-format.md#同轨迹断言对照)，候选只用于检查所选失效行为。
+
+147 的[工单恢复评测](ticket-recovery.md)在现有桥接和预算入口增加独立的内存工单服务。业务键决定同一工单是否重复创建，桥接 requestId 决定同一请求是否重送。环境将实际执行的创建记录及最终工单写入摘要覆盖的 `environmentSnapshot.ticketState`。离线评测用 callId 关联录制结果，在调用不重叠时按顺序核对创建记录与查询所见状态，再判断超时后的决策。详见[设计与取舍](plans/ticket-recovery.md)。
+
 145测量确认状态替换成功后仍有冗余unlink/ENOENT调用，仅将writeStatus的临时文件清理限定到未成功rename的路径；不跳过flush、登记、状态写入或重试。测量v2使用冻结来源、CPU阶段、ELD / ELU和固定轮次负载，Python对照器重读实际源码与产物，只归一明确身份、生成时间及验证后的派生摘要，保持正文、计数和inspect结构。[方法与结果](recorder-profiling.md)
 
 144复查为受控工具监督补上适配进程退出 / closed守卫：拒绝残留新请求，poll前取消未提交pending并保存协议错误，保留先发生的预算 / 超时 / 取消原因。预算completed复验另补监督与host实际完成事实，拒绝正常收据与协议错误 / 异常退出同时存在。已有修改不回滚，观察到退出的检查不构成跨进程原子事务。[修正与真实进程反例](changes/2026-11-16-144-controlled-tool-budget-review.md)
@@ -106,8 +112,11 @@ inspect --run <目录>
 | `scripts/verify_web_live.py` | 独立 live 协议、页面动作 / 模型流 / 路由 / 环境及真实退出关联，复用原 inspect 与任务门禁 |
 | `scripts/check_web_lifecycle.py`、`scripts/verify_web_lifecycle.py` | 新目录检查入口、fresh inspect 与离线生命周期判定；本阶段拒绝 live，取消 / 中断不计任务成功 |
 | `scripts/verify_live.py` | 先重新调用 Node inspect，再检查固定 fixture 的任务证据 |
-| `dsh_eval/formats.py` | 严格版本 1 用例 / 证据校验，拒绝未知字段、重复键与非有限数字 |
-| `dsh_eval/evaluate.py` | 重新 Node inspect、单任务证据关联、六种断言、执行 / 录制 / 断言分类 |
+| `dsh_eval/formats.py` | 严格校验版本 1 / 2 用例和证据，拒绝未知字段、重复键与非有限数字 |
+| `dsh_eval/evaluate.py` | 重新 Node inspect、单任务证据关联、七种断言、执行 / 录制 / 断言分类 |
+| `dsh_eval/environment.py` | 受控文件或工单状态、请求去重、接纳预算、期限与取消、最终快照 |
+| `dsh_eval/ticket_recovery.py` | 工单创建记录与可见结果交叉核对、恢复路径和行为诊断 |
+| `dsh_eval/recovery_demo.py`、`scripts/fixtures/ticket-policy.js` | 生成合成用例，按可见结果选择后续操作，核对预期判定 |
 | `dsh_eval/__main__.py` | 评测 / 实验及续跑预览 / 运行 / 报告 / 基线比较 / 浏览入口、UTF-8 stdout；--plan 与 --run 互斥，原任务 0 / 1 / 2 不变 |
 | `dsh_eval/runner.py` | 初始文件、新执行目录、准备 / 任务预算、控制消息、退出回收、版本 2 清单和离线评测 |
 | `dsh_eval/experiment.py` | 共用加载 / 预检、稳定样本身份与可选种子排序；预览只返回计划，执行冻结原顺序并复用串行 batch，核对关联与汇总 |
@@ -242,7 +251,7 @@ Python 先验证 live 清单、观察区间 / PID、实际模型流和 CUA 动�
 
 ## M3.1 用例与离线断言
 
-`python -m dsh_eval --case <case.json> --evidence <evidence.json> [--output <新文件>]` 使用 Python 标准库。只在仓库根目录运行，不改变 main.py 或 npm 插件分发内容。M3.1 引入 caseFormatVersion / evidenceFormatVersion / evaluationFormatVersion，当时均为 1；当前用例仍为 1，证据 / 结果兼容 1 / 2，扩展见下节和 [评测格式](evaluation-format.md)。
+`python -m dsh_eval --case <case.json> --evidence <evidence.json> [--output <新文件>]` 使用 Python 标准库。只在仓库根目录运行，不改变 main.py 或 npm 插件分发内容。M3.1 引入 caseFormatVersion / evidenceFormatVersion / evaluationFormatVersion，当时均为 1。当前用例、证据与结果兼容 1 / 2，扩展见下节和[评测格式](evaluation-format.md)。
 
 ```text
 版本化用例 + 证据清单
@@ -252,7 +261,9 @@ Python 先验证 live 清单、观察区间 / PID、实际模型流和 CUA 动�
   → complete：复核 runId / 单会话 sessionId / 插件版本，读取稳定片段
   → 比较执行声明与结束 / 退出事实；非 completed 不判断普通任务成败
   → 唯一用户输入与结束、最终答案，callId → toolCallId 关联
-  → final_text / tool_result / turn_end / tool_forbidden / tool_call_count 必需断言
+  → 按配置核对环境快照、预算和工单历史
+  → final_text / tool_result / turn_end / tool_forbidden / tool_call_count / environment_files / ticket_recovery
+  → 按 required / diagnostic 角色汇总
   → 保留三维状态、逐条证据及 passed / failed / unevaluable
 ```
 
@@ -329,7 +340,9 @@ sealed 比较整个文件的计数、字节、首尾序号和摘要。recording 
 
 ## M3.3 实时状态化工具边界
 
-`environment.py` 保存虚拟文本与每路径暂时失败计数；`runner.supervise` 在进程运行期间处理请求。`case-control.js` 用真实 Tools 服务注册默认 `eval_read` / `eval_list` 及显式启用的 `eval_write` / `eval_delete` / `eval_edit`。共享 `tool-bridge.js` 实现请求等待、取消和卸载清理；094 的工具期限由 Python 实施，生产桥接看门狗为该工具期限加 1000 ms。`case-host.js` 只转发桥接数据，基础设施错误触发专用宿主关闭。协议身份、重复请求和提交后取消语义见 [状态化工具与桥接](stateful-tools.md)。环境测试、真实注册及跨进程检查、真实模型轨迹三层分别验收，不修改 src 或录制协议。
+`environment.py` 按用例保存虚拟文件与失败计数或工单与创建记录，`runner.supervise` 在进程运行期间处理请求。`case-control.js` 通过共享 `tool-bridge.js` 注册启用的工具。文件环境默认 `eval_read` / `eval_list`，支持显式启用写入、删除、编辑和重命名。工单环境要求创建、按键查询和列举三个工具，独立于文件工具集。
+
+共享桥接负责请求等待、取消和卸载清理。工具期限由 Python 实施，生产桥接看门狗为该工具期限加 1000 ms。`case-host.js` 只转发桥接数据，基础设施错误触发专用宿主关闭。协议身份、重复请求和提交后取消语义见[状态化工具与桥接](stateful-tools.md)。合成工单演示使用脚本适配器。独立的[本机组件检查](ticket-recovery.md#工具注册与进程通信的验证范围)已通过真实 Tools 注册和工具体调用，覆盖 case-host、fork IPC 和 Python 环境，未启动正式 CLI 或调用模型。
 
 ## M3.3 审查修复：管道写入与超时监督
 

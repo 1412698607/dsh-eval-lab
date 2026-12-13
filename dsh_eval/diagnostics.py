@@ -2,6 +2,7 @@
 from collections import Counter
 
 from .formats import require
+from .ticket_recovery import TICKET_FAILURES
 
 OUTCOMES = ("passed", "failed", "insufficient_evidence", "not_run")
 
@@ -31,12 +32,13 @@ GLOBAL_GATE_CODES = frozenset(("recording_not_complete", "execution_not_complete
 ROOT_REASON_CODES = frozenset(("environment_snapshot_missing", "environment_files_mismatch", "final_text_mismatch",
                                "turn_end_mismatch", "forbidden_tool_observed", "tool_call_count_out_of_bounds",
                                "tool_evidence_missing", "tool_result_mismatch", "tool_order_mismatch",
-                               "tool_result_and_order_mismatch"))
+                               "tool_result_and_order_mismatch", *TICKET_FAILURES))
 REASON_CODES = ROOT_REASON_CODES | GLOBAL_GATE_CODES | {"matched", "dependency_not_passed"}
 MISSING_CAUSE_CODES = frozenset(("missing_metadata", "unsupported_version", "invalid_metadata", "not_evaluated"))
 REASON_TYPES = {"environment_snapshot_missing": "environment_files", "environment_files_mismatch": "environment_files",
                 "final_text_mismatch": "final_text", "turn_end_mismatch": "turn_end",
                 "forbidden_tool_observed": "tool_forbidden", "tool_call_count_out_of_bounds": "tool_call_count",
+                **{code: "ticket_recovery" for code in TICKET_FAILURES},
                 **{code: "tool_result" for code in ("tool_evidence_missing", "tool_result_mismatch", "tool_order_mismatch",
                                                    "tool_result_and_order_mismatch", "dependency_not_passed")}}
 

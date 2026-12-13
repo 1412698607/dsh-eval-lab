@@ -1,10 +1,10 @@
 # 受控工具调用预算
 
-更新：2026 年 11 月 16 日，Asia/Shanghai。
+更新于 2026 年 12 月 13 日，Asia/Shanghai。
 
-本次改动和实际验证记录见 [143 受控工具调用预算](changes/2026-11-16-143-controlled-tool-call-budget.md)。
+预算实现见 [143 受控工具调用预算](changes/2026-11-16-143-controlled-tool-call-budget.md)，工单扩展与验证见 [147 工单恢复](changes/2026-12-13-147-ticket-recovery.md)。
 
-`budget.maxToolCalls` 限制单次用例执行中 Python 状态化环境接纳的新工具请求数。它覆盖已启用的 `eval_read`、`eval_list`、`eval_write`、`eval_delete`、`eval_edit` 和 `eval_rename`，所有工具共用一个计数。工具行为与延迟 / 超时策略见[状态化工具](stateful-tools.md)。
+`budget.maxToolCalls` 限制单次用例执行中 Python 状态化环境接纳的新工具请求数，所有启用工具共用一个计数。[文件环境](stateful-tools.md)覆盖已启用的 `eval_read`、`eval_list`、`eval_write`、`eval_delete`、`eval_edit` 和 `eval_rename`。[工单环境](ticket-recovery.md)只启用 `eval_create_ticket`、`eval_get_ticket` 和 `eval_list_tickets`。两组工具不能混用。
 
 ## 配置与停止边界
 
@@ -43,11 +43,14 @@ Python 在新请求进入 pending 前扣减名额，直接调用环境的 `handl
 | 相同 requestId、不同请求内容 | 否，报协议冲突 |
 | 桥接协议、身份、操作或参数结构校验失败 | 否，请求未获接纳 |
 | 结构正确，但文件缺失、路径非法或编辑匹配失败 | 是，属于接纳后的工具执行错误 |
+| 工单创建遇到合成超时、同键幂等命中、键冲突，或查询未找到 | 是，用新 requestId 重试和核实状态各占一次 |
 | 超过上限的合法新请求 | 不增加 admitted；增加 rejected，并触发预算停止 |
 
 超限请求不执行文件操作，不推进该工具的延迟序列，不消耗 `transientReadFailures`。同一个被拒绝的 requestId 重送会返回缓存，不重复增加 rejected。故障重试使用新的 requestId，因此成功重试前的失败调用也计入上限。
 
 这里的 admitted 与录制的 `tool/call` 数量具有不同边界。Host 可能先记录调用，再在执行工具体之前拒绝参数；这样的调用没有到达 Python，不占用此预算。录制调用数量、受控请求接纳数量以及成功工具结果数量不能相互替代。离线评测也不要求 admitted 等于录制 `tool/call` 数量；按录制事件检查行为次数时，仍使用既有 `tool_call_count` 断言。
+
+启用工单服务后，离线评测按顺序核对调用、返回、创建记录和最终工单。已核实的工单操作数（包括查询）是 admitted 的下界。只有发起意图、缺少对应结果的轨迹无法通过工单历史核对。
 
 ## 超限错误、取消与结果分类
 
@@ -62,6 +65,8 @@ Python 在新请求进入 pending 前扣减名额，直接调用环境的 `handl
 ```
 
 完整响应仍携带既有的协议版本和执行 / 会话 / 请求身份字段。环境立即取消尚未提交的 pending 操作；随后轮询、迟到响应或重送不能使这些操作重新生效。此前已完成的文件修改保留，不进行事务回滚。环境层后续收到的合法新请求同样拒绝；supervisor 启动停止后会忽略已经排队到达的后续工具请求，不再恢复执行或继续接纳。
+
+上例中的 `<path>` 在创建或查询工单时换成业务键，列举时换成 `eval_list_tickets`。超限拒绝不会消耗首次创建故障或写入创建记录。已经提交的工单保留，包括已提交但返回合成超时的工单。一次创建超时后查询并确认已有工单共占两次，查明缺失再重试共占三次。
 
 supervisor 先排入超限响应，再发出 `tool_budget` 控制消息。Node case-host 保存该干预原因；已有会话时，沿现有 cancel 通道通知子进程，完成收尾，超过清理期限才进入强停处理。预算停止与任务墙钟超时、用户取消分别分类；已经先发生的停止原因保留。
 
@@ -113,7 +118,7 @@ supervisor 先排入超限响应，再发出 `tool_budget` 控制消息。Node c
 python -m unittest discover -s test -p 'test_tool_budget*.py' -v
 ```
 
-环境与格式回归检查零预算、上限边界、六种受控工具的拒绝无副作用、失败 / 超时 / 取消扣减、请求去重与冲突，以及旧用例兼容。runner 回归用固定合成步骤通过真实管道执行和录制，检查正常完成、预算停止、最终状态、证据篡改和独立离线复验。
+环境与格式回归检查零预算、上限边界、六种文件工具的拒绝无副作用、失败 / 超时 / 取消扣减、请求去重与冲突，以及旧用例兼容。runner 回归用固定合成步骤通过真实管道执行和录制，检查正常完成、预算停止、最终状态、证据篡改和独立离线复验。工单环境的接纳、重送与超限取消另见 `python -m unittest discover -s test -p 'test_ticket_environment.py' -v`。
 
 其中 IPC 检查使用生产 `case-host.js`、共享工具注册 / bridge 实现及真实 Node fork 通信，验证拒绝响应先于停止、未提交编辑取消、Promise 收尾、监听器清理和子进程退出。夹具中的 `defineTool` 为直接返回定义的身份函数，事件和任务步骤由脚本提供；未加载 Harness runtime，也未调用模型。这些结果不构成真实 Agent 的规划、重试选择或模型端到端验收。
 

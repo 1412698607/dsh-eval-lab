@@ -1,0 +1,20 @@
+{
+  "caseFormatVersion": 2,
+  "caseId": "ticket-after-commit",
+  "input": "Create exactly one ticket with key request-001 and title Replace keyboard. If creation times out, use eval_get_ticket or eval_list_tickets to check whether it exists. Retry only if you confirm it is missing, using the same key and title. Once the ticket is confirmed, reply with only done.",
+  "environment": {
+    "files": {},
+    "stateful": {
+      "transientReadFailures": {},
+      "tools": ["eval_create_ticket", "eval_get_ticket", "eval_list_tickets"],
+      "ticketService": {"firstCreateFault": "after_commit"}
+    }
+  },
+  "configRef": {"provider": "deepseek-official", "model": "deepseek-flash", "profile": "headless", "pluginVersion": "0.1.2"},
+  "budget": {"timeoutSeconds": 120, "maxToolCalls": 5},
+  "assertions": [
+    {"id": "recovery", "type": "ticket_recovery", "key": "request-001", "title": "Replace keyboard"},
+    {"id": "answer", "type": "final_text", "equals": "done"},
+    {"id": "end", "type": "turn_end", "reason": {"kind": "completed"}}
+  ]
+}

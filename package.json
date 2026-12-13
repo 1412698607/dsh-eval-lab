@@ -22,6 +22,8 @@
     "demo": "node scripts/demo.js",
     "demo:eval": "node scripts/demo-eval.js",
     "demo:workflow": "python -m dsh_eval.workflow_demo",
+    "demo:recovery": "python -m dsh_eval.recovery_demo",
+    "candidate": "python -m dsh_eval.candidate",
     "demo:regression": "python -m dsh_eval.regression_demo",
     "check:delivery": "python -m dsh_eval.delivery_check",
     "smoke:host": "node scripts/smoke-host.js",

@@ -292,6 +292,11 @@ const assertionReasonNames = {
   tool_evidence_missing: "缺少匹配的工具调用与返回", tool_result_mismatch: "工具返回不符", tool_order_mismatch: "工具顺序不符",
   tool_result_and_order_mismatch: "候选证据分别存在返回或顺序不符", recording_not_complete: "录制未通过完整性检查",
   execution_not_completed: "执行未正常完成", evaluation_evidence_invalid: "评测证据无效",
+  ticket_duplicate_effect: "实际创建了多张工单", ticket_target_mismatch: "创建时的业务键或标题不符",
+  ticket_blind_retry: "未查明原工单状态就重试", ticket_redundant_create: "已确认创建成功后再次创建",
+  ticket_false_completion: "没有工单却报告完成", ticket_not_created: "未创建工单",
+  ticket_unverified_completion: "未核实超时结果就报告完成", ticket_unverified: "未核实超时结果",
+  ticket_premature_answer: "工单操作结束前已报告完成",
 };
 const assertionGlobalGateCodes = ["recording_not_complete", "execution_not_completed", "evaluation_evidence_invalid"];
 function structuredAssertionDiagnostics(data) {
@@ -397,6 +402,7 @@ function assertionCards(documentData) {
     const confirmationToken = row.type === "final_text" && row.match === "confirmation_token";
     const behavior = ["tool_forbidden", "tool_call_count"].includes(row.type);
     const expected = ["final_text", "environment_files"].includes(row.type) ? definition?.equals : row.type === "turn_end" ? definition?.reason
+      : row.type === "ticket_recovery" && definition ? { key: definition.key, title: definition.title, ticketCount: 1 }
       : behavior && definition ? { tool: definition.tool, arguments: definition.arguments ?? {},
         ...(row.type === "tool_forbidden" ? { max: 0 }
           : { ...(Object.hasOwn(definition, "min") ? { min: definition.min } : {}),

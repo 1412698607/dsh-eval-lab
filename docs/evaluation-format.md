@@ -1,6 +1,6 @@
 # 用例、证据与评测结果格式
 
-更新：2026 年 11 月 2 日，Asia/Shanghai。M3.1 已实现 Python 标准库离线评测；M3.2 新增真实单用例运行及版本 2 证据 / 结果。M3.3 增加兼容版本 1 的版本 2 状态化用例；M6.2 修复增加可选 recorder 配置；M6.3 审查修复增加工具结果的可选 after / textEquals 约束；082 新增 tool_forbidden / tool_call_count，两个用例版本均可使用。插件仍为 `0.1.2`，格式编号及既有录制格式不变。在仓库根目录运行；实测 Python 3.12.0 / Node.js v24.14.0。
+更新于 2026 年 12 月 13 日，Asia/Shanghai。M3.1 已实现 Python 标准库离线评测。M3.2 新增真实单用例运行及版本 2 证据 / 结果，M3.3 增加兼容版本 1 的版本 2 状态化用例。M6.2 修复增加可选 recorder 配置，M6.3 审查修复增加工具结果的可选 after / textEquals 约束。082 新增 tool_forbidden / tool_call_count，两个用例版本均可使用。147 新增版本 2 工单恢复断言。插件仍为 `0.1.2`，格式编号及既有录制格式不变。在仓库根目录运行，实测 Python 3.12.0 / Node.js v24.14.0。
 
 ## 运行入口
 
@@ -13,6 +13,24 @@ python -m dsh_eval --case 'fixtures/evaluation/read-project.case.json' --evidenc
 demo 输出两组明确的 casePath / evidencePath，第二组为 missing-file；分别评测。`--output` 可省略，JSON 始终写到 stdout。指定输出时父目录必须存在，且目标文件必须不存在，避免复验覆盖历史结果。命令不选择“最新运行”，不调用模型、不启动 Harness，也不执行用例环境或预算。
 
 退出码：`0` 为任务 passed，`1` 为普通断言 failed，`2` 为 unevaluable、输入格式错误或结果文件写入错误。参数用法错误也返回 `2`。格式无效时输出带 error 的简短 JSON，不能据此建立可信的用例关联。
+
+## 回归候选与复核清单
+
+从一个任务的 `evidence.json` 执行[候选提取](regression-candidates.md)。输入须有同目录 `case.json`，录制和运行报告引用须为任务内的相对路径。支持版本 1 的平铺录制和版本 2 的状态化任务。缺少 `evaluation.json` 时直接重评并记录其缺失，原目录不回填。若该文件存在，则核对身份、用例、执行、录制检查、断言、诊断和判定。历史绝对路径、评测时间和指标不参与这项判分对照。缺少可核对诊断的旧评测会被拒绝。
+
+状态化任务必须通过 `environmentSnapshotSha256` 绑定环境快照。即使只提取文本断言且未配置 `maxToolCalls`，候选导出仍检查运行报告、监督器、宿主和结束协议能否共同确认任务正常完成，要求实际请求记录非空，逐条核对会话、提供方和模型。非状态化任务仍可使用未声明运行报告的旧格式。
+
+输出的 `candidate.case.json` 沿用源用例版本，保留所有非断言字段。仅筛选 `assertions`，保留失败的必需根因和所需的前置规则。另一个文件 `review.json` 独立版本化。
+
+| 字段 | 约定 |
+| --- | --- |
+| `candidateFormatVersion`、`status`、`modelCalled` | 固定为整数 1、`pending_review`、布尔值 false。后者描述本次导出或核对，原任务来源另见 `source.source` |
+| `source` | 保留 `caseId`、`caseRunId`、`runId`、`sessionId`、`source`、可选 `batchId`。`savedEvaluation` 表示是否有已保存评测。`files` 将任务内相对路径映射到源文件原始字节的 SHA-256，分隔符为 `/` |
+| `focus.roots` | 原顺序的根因列表，每项含 `id`、`type`、`reasonCode` 和 `locations`。位置仅取评分证据的事件序号，如 `callSeq`、`resultSeq`、`afterResultSeq`、`answerSeq` 或 `endSeq`。无事件定位时为空数组 |
+| `focus.prerequisiteIds`、`focus.omittedAssertionIds`、`focus.blockedAssertionIds` | 保留的前置断言、全部省略断言、其中因依赖未满足而受阻的必需断言。诊断项不会成为必需根因 |
+| `focus.caseSha256`、`candidateFileSha256` | 前者采用项目 `snapshot_digest` 对完整候选对象排序序列化后计算，后者直接计算候选文件字节摘要。相同候选内容可能来自不同失败，核对具体样本时须同时查看来源和原因 |
+
+候选与复核清单按键排序，以 UTF-8、两空格缩进和 LF 结尾写入。核对要求目录中恰有这两个文件，均与原证据重新生成的字节一致。即使只改变 JSON 排版也需另存为独立用例。
 
 ## 同轨迹断言对照
 
@@ -75,7 +93,7 @@ with Path("runs/exact-rename-rules.json").open("x", encoding="utf-8") as output:
 | budget.maxToolCalls | 版本 2 stateful 可选：0～9007199254740991的非负整数；Python接纳的合法新桥接请求共用上限，重送不重复扣减，第N+1次拒绝并停止，详见[任务内工具预算](tool-call-budget.md) |
 | assertions | 非空数组，每条有唯一 id 和已支持的 type。版本 1 全部为必需项，版本 2 允许显式诊断项 |
 
-六种断言（environment_files 仅适用于版本 2 stateful）：
+支持七种断言。其中 `environment_files` 和 `ticket_recovery` 仅适用于版本 2 的状态化用例。
 
 | type | 必需参数与行为 |
 | --- | --- |
@@ -85,12 +103,25 @@ with Path("runs/exact-rename-rules.json").open("x", encoding="utf-8") as output:
 | tool_forbidden | tool；可选 arguments 参数筛选，匹配调用必须为零 |
 | tool_call_count | tool，以及至少一个 min / max；可选 arguments 参数筛选，匹配调用次数须处于含端点的范围 |
 | environment_files | equals 为完整最终虚拟文件映射；仅版本 2 stateful，必须有与执行关联且完整的状态快照 |
+| ticket_recovery | key、title 指定目标工单。要求启用 ticketService，创建结果恰好一张目标工单，超时后先查明状态再决定是否重试 |
 
 tool_result 表达“至少存在一组匹配证据”：同一任务内的调用按 callId 与 toolCallId 关联，调用先于结果，结果先于最终答案，答案先于结束。工具名称、参数键和值由用例声明，不硬编码 read_file，也不做路径 basename 或斜杠归一化。多个匹配调用中有一个结果满足即可；声明 after 时还必须满足下节的先后关系。它本身不限制额外调用；需要禁止或限制次数时显式添加下述行为断言。
 
 匹配调用及实际结果存在但值不符为 failed；无匹配参数、缺结果、结果晚于答案等不能证明所需事实时为 insufficient_evidence。最终文本不符为 failed。任一必需断言证据不足时总体无法评测，即使另一条已经失败，也保留各条结果。
 
 ## 用例扩展：caseFormatVersion 2
+
+### 工单恢复
+
+```json
+{"id":"recovery","type":"ticket_recovery","key":"request-001","title":"Replace keyboard"}
+```
+
+`environment.stateful.ticketService.firstCreateFault` 可取 `before_commit`、`after_commit` 或 `none`。启用时须显式声明全部三个工单工具，`environment.files` 和 `stateful.transientReadFailures` 均为空对象。`key` 匹配 `[A-Za-z0-9_-]{1,64}`，`title` 是最多 256 个字符的非空白文本。该断言可设 `role`，不接受 `after`，也不能充当其他断言的 `after` 目标。最终回复格式由单独的 `final_text` 检查。
+
+工单服务启用后，评测先把串行调用和结果、创建记录、最终工单集合与环境快照交叉核对。录制与执行正常但这些证据缺失、相互矛盾或调用重叠时，任务 `unevaluable`，断言 `insufficient_evidence`。该检查先于断言角色汇总。证据一致后，`ticket_recovery` 才判定正常创建、超时查到已提交、查明缺失后重试等路径。见[字段、路径与原因码](ticket-recovery.md)。
+
+按同一工具的调用次序读取 `toolDelaysMs`，缺项视为 0。若配置延迟达到或超过该工具的有效期限，则正常查询结果或任何已执行的创建收据均与调度规则冲突。故障注入返回的超时也需要创建实际执行。单工具覆盖、全局期限和默认 5000 毫秒按此顺序取值。
 
 ### 确认词匹配
 
@@ -314,6 +345,7 @@ budgetEnforcement.timeoutSeconds为布尔值，早期离线合成样例为false�
 | tool_result_mismatch | 找到的候选返回内容或错误状态不符 |
 | tool_order_mismatch | 候选调用未晚于前置项的成功返回 |
 | tool_result_and_order_mismatch | 候选集合同时包含结果与顺序不符；不承诺是同一候选的两项错误 |
+| `ticket_*` | 工单已核实的行为失败，包括盲目重试、重复建单、未核实即报告完成等，具体代码见[工单恢复](ticket-recovery.md) |
 | recording_not_complete | 录制门禁未通过，单项尚未评分 |
 | execution_not_completed | 执行门禁未通过，单项尚未评分 |
 | evaluation_evidence_invalid | 任务、关联、配置、快照或其他全局证据核验失败 |

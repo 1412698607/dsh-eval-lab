@@ -7,6 +7,9 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 
+TICKET_TOOLS = ("eval_create_ticket", "eval_get_ticket", "eval_list_tickets")
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -46,6 +49,20 @@ def fields(value, required, optional=()):
 
 def nonempty(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def nonempty_unicode(value):
+    return nonempty(value) and not re.search(r"[\ud800-\udfff]", value)
+
+
+def validate_ticket_key(key):
+    require(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key) is not None,
+            "Ticket key must match [A-Za-z0-9_-]{1,64}")
+
+
+def validate_ticket_title(title):
+    require(nonempty_unicode(title) and len(title) <= 256,
+            "Ticket title must be nonblank Unicode text of at most 256 characters")
 
 
 def valid_relative_path(path, *, directory=False):
@@ -152,11 +169,22 @@ def validate_case(case):
     validate_file_map(files, "environment.files")
     if "stateful" in case["environment"]:
         stateful = case["environment"]["stateful"]
-        fields(stateful, ("transientReadFailures",), ("tools", "toolDelaysMs"))
+        fields(stateful, ("transientReadFailures",), ("tools", "toolDelaysMs", "ticketService"))
         tools = stateful.get("tools", ["eval_read", "eval_list"])
-        require(isinstance(tools, list) and tools and all(isinstance(tool, str) and tool in
-                ("eval_read", "eval_list", "eval_write", "eval_delete", "eval_edit", "eval_rename") for tool in tools) and len(set(tools)) == len(tools),
+        supported = ("eval_read", "eval_list", "eval_write", "eval_delete", "eval_edit", "eval_rename")
+        if "ticketService" in stateful:
+            service = stateful["ticketService"]
+            fields(service, ("firstCreateFault",))
+            require(service["firstCreateFault"] in ("before_commit", "after_commit", "none"),
+                    "Invalid ticketService.firstCreateFault")
+            require(not files and stateful["transientReadFailures"] == {},
+                    "ticketService requires empty files and transientReadFailures")
+            supported = TICKET_TOOLS
+        require(isinstance(tools, list) and tools and all(tool in supported for tool in tools)
+                and len(set(tools)) == len(tools),
                 "stateful.tools must name distinct supported tools")
+        if "ticketService" in stateful:
+            require(len(tools) == len(TICKET_TOOLS), "ticketService requires all three ticket tools")
         delays = stateful.get("toolDelaysMs", {})
         require(isinstance(delays, dict), "toolDelaysMs must be an object")
         for tool, values in delays.items():
@@ -211,6 +239,12 @@ def validate_case(case):
             fields(assertion, ("id", "type", "equals"), role_field)
             require("stateful" in case["environment"], "environment_files requires stateful execution")
             validate_file_map(assertion["equals"], "Expected files")
+        elif kind == "ticket_recovery":
+            fields(assertion, ("id", "type", "key", "title"), role_field)
+            require("ticketService" in case["environment"].get("stateful", {}),
+                    "ticket_recovery requires ticketService")
+            validate_ticket_key(assertion["key"])
+            validate_ticket_title(assertion["title"])
         elif kind == "tool_result":
             fields(assertion, ("id", "type", "tool", "arguments", "result"), role_field + ("after",))
             require(nonempty(assertion["tool"]), "Tool name must be nonempty")

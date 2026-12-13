@@ -156,14 +156,16 @@ class ToolBudgetExecutionTests(unittest.TestCase):
         source = (ROOT / 'scripts/fixtures/mutation-adapter.js').read_text(encoding='utf-8')
         source = source.replace('../../src/recorder.js', (ROOT / 'src/recorder.js').as_uri())
         source = source.replace('../case-host.js', (ROOT / 'scripts/case-host.js').as_uri())
-        anchor = 'for (const [operation, args] of scenarios[scenario]) {'
+        source = source.replace('../lib/tool-bridge.js', (ROOT / 'scripts/lib/tool-bridge.js').as_uri())
+        source = source.replace('./ticket-policy.js', (ROOT / 'scripts/fixtures/ticket-policy.js').as_uri())
+        anchor = 'record("request/header", { header: { config: task.configRef } });'
         self.assertEqual(source.count(anchor), 1)
         extra = """record('tool/call', {callId:'prebridge-invalid', name:'eval_read', arguments:'{}'});
 record('tool/result', {message:{toolCallId:'prebridge-invalid',isError:true,
   content:[{type:'text',text:'Error: invalid arguments: missing required property path'}]}});
 """
         adapter = self.directory / 'pre-dispatch.mjs'
-        adapter.write_text(source.replace(anchor, extra + anchor), encoding='utf-8')
+        adapter.write_text(source.replace(anchor, anchor + '\n' + extra), encoding='utf-8')
         with patch('dsh_eval.runner.SYNTHETIC_ADAPTER', adapter):
             result = run_synthetic_case(self.directory / 'case-3.json', self.directory / 'pre-dispatch', scenario='edit-delete')
         self.assertEqual(result['outcome'], 'passed')
@@ -171,6 +173,25 @@ record('tool/result', {message:{toolCallId:'prebridge-invalid',isError:true,
         runtime = load_json(result['association']['runtimeReport'])
         self.assertEqual(runtime['environmentSnapshot']['toolCallBudget']['admitted'], 3)
         self.assertFalse(runtime['modelCalled'])
+
+    def test_synthetic_adapter_rejects_mismatched_response_before_reconciliation(self):
+        source = ROOT / 'fixtures/evaluation/ticket-after-commit.case.json'
+        respond = StatefulEnvironment._respond
+        for field, value in (('sessionId', 'wrong'), ('caseRunId', 'wrong'), ('bridgeVersion', 2),
+                             ('isError', 'true'), ('text', None)):
+            def malformed(*args, **kwargs):
+                return {**respond(*args, **kwargs), field: value}
+
+            with self.subTest(field=field), patch.object(StatefulEnvironment, '_respond', malformed):
+                result = run_synthetic_case(source, self.directory / 'bad-response', scenario='ticket-reconcile')
+                self.assertEqual(result['execution']['status'], 'runtime_error')
+                self.assertEqual(result['outcome'], 'unevaluable')
+                directory = Path(result['association']['casePath']).parent
+                self.assertIn('Unexpected response', (directory / 'adapter.stderr.log').read_text(encoding='utf-8'))
+                snapshot = load_json(directory / 'runtime.json')['environmentSnapshot']
+                self.assertEqual(snapshot['toolCallBudget']['admitted'], 1)
+                self.assertEqual(len(snapshot['ticketState']['tickets']), 1)
+                self.assertFalse(snapshot['complete'])
 
     def test_budget_classification_remains_distinct_even_without_abort_end(self):
         host = {'exitCode': 0, 'signal': None, 'childClosed': True, 'forceStopped': False,

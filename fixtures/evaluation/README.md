@@ -1,5 +1,7 @@
 # 公开离线评测样例
 
+[提交前超时](ticket-before-commit.case.json)和[提交后超时](ticket-after-commit.case.json)使用同一工单请求、提示和断言。前者须先查明工单不存在再重试，后者须确认已有工单并停止创建。`npm.cmd run demo:recovery` 从这两份用例派生合成输入，另加无故障对照，不调用模型。另有本机组件检查通过真实 Tools 注册和工具体调用。正式 CLI 与模型端到端行为未验收，直接执行 `--case … --run` 会请求真实模型。见[工单恢复说明](../../docs/ticket-recovery.md)。
+
 确认词与超时矩阵的四个真实任务结果见 [117](../../docs/changes/2026-11-04-117-live-confirmation-matrix.md)。其中一项加粗确认语在运行前固定的匹配规则下通过，并保留精确回复诊断失败。
 
 [rename-confirmation.experiment.json](rename-confirmation.experiment.json) 固定两个用例、DeepSeek Flash 单配置、各两轮。两份新用例事先声明确认词为必需、精确 done 为诊断，分别覆盖目标占用后改名及超时后重试。无模型输入验证见 [116](../../docs/changes/2026-11-04-116-rename-confirmation-matrix.md)。

@@ -14,6 +14,10 @@ npm.cmd run demo:workflow -- --generate-only
 
 打开终端输出的完整 `url`，在“工作流演示”中依次查看完整重试、漏步反例、四样本规则影响。前台按 Ctrl+C 停止服务；Windows npm 包装若提示终止批处理，输入 Y。每次运行新建归档，全部为 synthetic / modelCalled=false。输出路径、复验和退出码见[工作流演示说明](docs/workflow-demo.md)。
 
+运行 `npm.cmd run demo:recovery`，比较工单创建在提交前和提交后返回同一超时错误时的处理方式。[工单恢复演示](docs/ticket-recovery.md)用合成策略展示先查询再决定是否重试、盲目重试和重复建单等路径。命令返回 0 表示各场景的判定均符合预期，包括预设的失败反例。全程不调用模型。
+
+用 `npm.cmd run candidate -- --evidence <任务目录>/evidence.json --output-dir <新目录>` 从一次失败中提取必需的失败断言和前置依赖。按[回归候选示例](docs/regression-candidates.md)选取盲重试反例，在同一轨迹上复验后交由人工审核。候选不会自动加入基线。
+
 新评测的[结构化诊断](docs/evaluation-format.md#结构化原因与依赖诊断124)可在页面定位首个缺证步骤和后继阻断关系。漏步场景仍为六项通过、四项缺证；实际成功重试和最终读回可以单独查看，其前置条件未满足时不计为断言通过。旧结果可通过显式离线复验生成新诊断，原文件保留。
 
 运行 `npm.cmd run demo:regression` 可生成独立合成实验，使用真实比较CLI验证无退化、明确退化和覆盖不足的0 / 1 / 2退出码。仓库CI已配置为发布这些场景的摘要及五份合成比较产物；演示返回0表示预设场景验证成功，真实基线门禁仍应传递比较命令的失败退出码。用法及产物范围见[CI回归门禁示例](docs/ci-regression.md)。
