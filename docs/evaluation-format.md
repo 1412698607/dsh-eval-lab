@@ -14,6 +14,31 @@ demo 输出两组明确的 casePath / evidencePath，第二组为 missing-file�
 
 退出码：`0` 为任务 passed，`1` 为普通断言 failed，`2` 为 unevaluable、输入格式错误或结果文件写入错误。参数用法错误也返回 `2`。格式无效时输出带 error 的简短 JSON，不能据此建立可信的用例关联。
 
+## 合成策略对照产物
+
+[策略对照实验](strategy-experiment.md)沿用版本 2 的单任务用例和证据。在任务目录外增加独立的计划、报告与 Markdown 摘要。现有实验清单和回归门禁格式保持不变。
+
+该固定合成实验会在 Node 录制检查之外，再严格读取运行清单、状态和每个 JSONL 包装。版本必须是整数，重复字段会被拒绝。合成消息须使用单个文本块，最终回答不应带有模型用量。运行时须确认未启动预备进程，且已记录非负有限耗时。汇总前须提供有效策略摘要和六个互不重复的输入条件，额度为整数，输入摘要与该组样本一致。
+
+- `plan.json` 的 `strategyPlanFormatVersion` 为整数 1。`inputs` 按故障条件和调用上限列出六份冻结用例及各策略预期。`policySha256` 绑定策略脚本的原始字节。`samples` 按实际执行顺序预分配 `sampleId`、`caseRunId`，并记录 `policy`、`fault`、`maxToolCalls`、`repeat` 及 `caseSha256`。任务证据中的 `batchId` 使用本次 `experimentId`。
+- `report.json` 的 `strategyReportFormatVersion` 为整数 1。`planSha256` 和 `caseSha256` 使用项目的 `snapshot_digest` 计算。每条 `observations` 记录单次重评、接纳次数、事件位置、相对证据入口和任务内各输入文件的字节摘要。预算停止保留 `outcome=unevaluable`、`executionStatus=budget_exceeded`，`path`、`ticketCount` 和 `targetCorrect` 置为 null。
+- `byPolicy` 按策略汇总，`strata` 按故障与预算分别汇总。`comparisons` 按相对基线的变化分类，`pairs` 给出每对的 `baseline`、`candidate`、`change` 和 `admittedDelta`。后者为候选接纳数减去基线接纳数，即使评分不可比也保留已知的次数差。
+- 比率保留 `numerator`、`denominator` 和 `value`，分母为 0 时 `value=null`。`summary.md` 用「—」标明无分母。完整核对要求计划、输入、重建报告和摘要一致，禁止把缺少任务的实验当成缩小分母后的有效实验。
+
+## 策略 CI 公开产物
+
+[策略 CI 作业](strategy-experiment.md#在-ci-中生成公开报告)将完整实验保存在 `experiment/`，公开材料固定在同级 `artifacts/`。
+
+| 文件 | 格式和用途 |
+| --- | --- |
+| `strategy.json` | `strategyPublicFormatVersion=1`。含合成来源、计划与策略摘要、`totals`、`overall`、`byPolicy`、`strata`、`comparisons`、`observations` 和 `pairs`。后两者可复算分层指标和配对变化 |
+| `summary.md` | UTF-8 文本，包含五种策略的结果、六组条件和相对盲重试的配对统计，不引用本地证据路径 |
+| `manifest.json` | `strategyManifestFormatVersion=1`，`includesRawEvidence=false`。记录合成来源、计划与策略摘要、使用限制及两份载荷各自的 `bytes` 和 `sha256`，均按实际存储的字节计算 |
+
+公开观察行保留样本编号、策略、故障、调用上限、轮次、用例摘要、总判定、执行状态、原因码、工单数、目标是否正确和接纳次数。配对行以 `baselineSampleId` 与 `candidateSampleId` 关联双方，保留 `change` 和 `admittedDelta`。在不同实验间，样本编号不能单独用于确认身份。原始任务、运行、会话标识符及文件位置不进入公开包。计划摘要可与完整实验对应，不能从公开投影还原原始计划。
+
+工作流通过步骤输出 `manifest_sha256` 传递验收时清单文件的 SHA-256，发布摘要前从 `STRATEGY_MANIFEST_SHA256` 读取并核对。这个值覆盖清单的全部字节，独立于清单中两份载荷的摘要，也不同于 GitHub 对上传 ZIP 的摘要。
+
 ## 回归候选与复核清单
 
 从一个任务的 `evidence.json` 执行[候选提取](regression-candidates.md)。输入须有同目录 `case.json`，录制和运行报告引用须为任务内的相对路径。支持版本 1 的平铺录制和版本 2 的状态化任务。缺少 `evaluation.json` 时直接重评并记录其缺失，原目录不回填。若该文件存在，则核对身份、用例、执行、录制检查、断言、诊断和判定。历史绝对路径、评测时间和指标不参与这项判分对照。缺少可核对诊断的旧评测会被拒绝。

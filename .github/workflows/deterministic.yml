@@ -59,3 +59,49 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
           include-hidden-files: false
+
+  strategy-reliability:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Run and verify synthetic strategy comparisons
+        id: generate
+        shell: pwsh
+        run: npm.cmd run check:strategy-ci -- --output-dir runs/ci-strategy --github-output
+      - name: Check all public files before publishing the strategy summary
+        if: ${{ success() }}
+        shell: python
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          STRATEGY_MANIFEST_SHA256: ${{ steps.generate.outputs.manifest_sha256 }}
+        run: |
+          import os
+          from pathlib import Path
+          from dsh_eval.strategy_ci import read_summary
+
+          summary = read_summary(Path("runs/ci-strategy/artifacts"),
+                                 manifest_sha256=os.environ["STRATEGY_MANIFEST_SHA256"])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "ab") as output:
+              output.write(summary)
+      - name: Upload synthetic strategy reliability results
+        if: ${{ success() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synthetic-strategy-reliability-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            runs/ci-strategy/artifacts/strategy.json
+            runs/ci-strategy/artifacts/summary.md
+            runs/ci-strategy/artifacts/manifest.json
+          retention-days: 7
+          if-no-files-found: error
+          include-hidden-files: false

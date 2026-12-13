@@ -18,6 +18,10 @@ npm.cmd run demo:workflow -- --generate-only
 
 用 `npm.cmd run candidate -- --evidence <任务目录>/evidence.json --output-dir <新目录>` 从一次失败中提取必需的失败断言和前置依赖。按[回归候选示例](docs/regression-candidates.md)选取盲重试反例，在同一轨迹上复验后交由人工审核。候选不会自动加入基线。
 
+运行 `npm.cmd run demo:strategy`，在相同任务、故障和工具预算下比较五种工单恢复策略。默认执行 60 个合成任务，不调用模型。打开输出目录中的 `summary.md` 查看任务通过、可评覆盖、重复建单和工具接纳次数，再点开双方证据。用 `npm.cmd run demo:strategy -- --verify <实验目录>` 只读复验。详见[策略可靠性对照实验](docs/strategy-experiment.md)。
+
+运行 `npm.cmd run check:strategy-ci` 可在本地复现[策略 CI 作业](docs/strategy-experiment.md#在-ci-中生成公开报告)的生成与核对流程。它固定运行两轮，重新检查原始证据，再将公开摘要、统计与校验清单写到独立的 `artifacts/`。用 `npm.cmd run check:strategy-ci -- --verify <输出根目录>` 可从完整实验只读重建这三份文件并比对。下载包仅含公开数据。
+
 新评测的[结构化诊断](docs/evaluation-format.md#结构化原因与依赖诊断124)可在页面定位首个缺证步骤和后继阻断关系。漏步场景仍为六项通过、四项缺证；实际成功重试和最终读回可以单独查看，其前置条件未满足时不计为断言通过。旧结果可通过显式离线复验生成新诊断，原文件保留。
 
 运行 `npm.cmd run demo:regression` 可生成独立合成实验，使用真实比较CLI验证无退化、明确退化和覆盖不足的0 / 1 / 2退出码。仓库CI已配置为发布这些场景的摘要及五份合成比较产物；演示返回0表示预设场景验证成功，真实基线门禁仍应传递比较命令的失败退出码。用法及产物范围见[CI回归门禁示例](docs/ci-regression.md)。
