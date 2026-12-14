@@ -8,6 +8,7 @@ const categories = [
   ["assertion_comparison", "断言对照", "⇄"],
   ["experiment_assertion_preview", "实验规则预览", "◈"],
   ["regression_comparison", "基线回归比较", "↔"],
+  ["strategy_regression", "策略版本回归", "⇆"],
   ["batch", "批次", "☷"], ["batch_resume", "批次续跑", "↻"],
   ["evaluation", "逐次结果", "◷"], ["case", "用例库", "◇"],
 ];
@@ -20,12 +21,14 @@ const words = { passed: "通过", failed: "未通过", unevaluable: "无法评�
   passToFail: "通过转未通过", failToPass: "未通过转通过", unchangedPassed: "仍通过", unchangedFailed: "仍未通过" };
 const metricNames = { modelCalls: "已结算模型调用", toolCalls: "工具调用", inputTokens: "输入 token", outputTokens: "输出 token",
   totalTokens: "总 token", elapsedSeconds: "运行耗时（秒）", cost: "费用" };
-let token = new URLSearchParams(location.hash.slice(1)).get("token");
+const startup = new URLSearchParams(location.hash.slice(1));
+let token = startup.get("token");
 try {
   if (token) sessionStorage.setItem("dsh-viewer-token", token);
   else token = sessionStorage.getItem("dsh-viewer-token");
 } catch { /* The startup fragment still works when browser storage is unavailable. */ }
 let catalog = [], category = "experiment", currentId = null, stack = [], requestSequence = 0;
+let strategySelection = null;
 
 function node(tag, text, className) {
   const result = document.createElement(tag);
@@ -87,14 +90,16 @@ function select(kind) {
   category = kind;
   currentId = null;
   stack = [];
+  strategySelection = null;
   $("search").value = "";
   $("outcome").value = "";
   $("source").value = "";
   const title = categories.find((item) => item[0] === kind)[1];
+  const gate = kind === "regression_comparison" || kind === "strategy_regression";
   $("title").textContent = title;
-  $("section-label").textContent = kind === "regression_comparison" ? `${title} · 结论筛选使用保存的门禁结论` : title;
-  $("outcome-label").textContent = kind === "regression_comparison" ? "门禁结论" : "任务结论";
-  $("outcome").setAttribute("aria-label", kind === "regression_comparison" ? "门禁结论筛选" : "任务结论筛选");
+  $("section-label").textContent = gate ? `${title} · 结论筛选使用保存的门禁结论` : title;
+  $("outcome-label").textContent = gate ? "门禁结论" : "任务结论";
+  $("outcome").setAttribute("aria-label", gate ? "门禁结论筛选" : "任务结论筛选");
   $("detail-view").hidden = true;
   $("catalog-view").hidden = false;
   navigation();
@@ -111,16 +116,22 @@ function renderCatalog() {
     $("catalog").replaceChildren(append(node("div", null, "empty"), node("strong", "暂无匹配记录"), node("span", "已有文件会在刷新后显示；可切换分类或调整筛选。")));
     return;
   }
-  $("catalog").replaceChildren(table(["名称 / 标识", category === "regression_comparison" ? "门禁结论 / 覆盖" : "任务结论", "状态", "来源声明", "保存时间"], items.map((item) => [
+  const gate = category === "regression_comparison" || category === "strategy_regression";
+  $("catalog").replaceChildren(table(["名称 / 标识", gate ? "门禁结论 / 覆盖" : "任务结论", "状态", "来源声明", "保存时间"], items.map((item) => [
     append(node("div"), button(item.title || item.path, () => openDocument(item.id)), node("div", item.path, "subtext"), ...(item.error ? [node("div", item.error, "error")] : [])),
     item.kind === "assertion_comparison" ? node("span", `${display(item.baselineOutcome)} → ${display(item.candidateOutcome)}`)
       : item.kind === "experiment_assertion_preview" ? node("span", `可对照 ${number(item.previewSummary?.comparedSamples)} / ${number(item.previewSummary?.plannedSamples)} · 无法对照 ${number(item.previewSummary?.inconclusive)}`)
       : item.kind === "regression_comparison" ? append(node("div"), regressionBadge(item.outcome),
         node("div", `退化 ${regressionCount(item.regressionCounts?.regression)} · 可比 ${regressionCount(item.regressionCounts?.compared)} / ${regressionCount(item.regressionCounts?.total)}`, "subtext"))
+      : item.kind === "strategy_regression" ? append(node("div"), regressionBadge(item.outcome),
+        node("div", `退化 ${regressionCount(item.strategyCounts?.regressed)} · 可比 ${regressionCount(item.strategyCounts?.comparable)} / ${regressionCount(item.strategyCounts?.total)}`, "subtext"))
       : item.kind === "report" && item.outcomes ? node("span", `通过 ${item.outcomes.passed ?? "缺失"} · 未通过 ${item.outcomes.failed ?? "缺失"} · 无法评测 ${item.outcomes.unevaluable ?? "缺失"}`)
       : item.kind === "case" ? node("span", "用例定义", "subtext") : badge(item.outcome),
-    item.kind === "case" ? "—" : item.kind === "regression_comparison" ? regressionBadge(item.status) : badge(item.status),
-    item.kind === "case" ? "—" : item.sources?.length ? item.sources.map(item.kind === "regression_comparison" ? regressionValue : display).join("、") : "缺失", item.kind === "case" ? "—" : date(item.time),
+    item.kind === "case" ? "—" : item.kind === "strategy_regression" ? append(node("div"),
+      item.status === "invalid_source" ? node("span", "来源无效", "badge bad") : regressionBadge(item.status),
+      node("div", `额度 ${item.budget === "all" ? "2、3" : regressionValue(item.budget)} · 退出 ${regressionCount(item.exitCode)}`, "subtext"))
+      : gate ? regressionBadge(item.status) : badge(item.status),
+    item.kind === "case" ? "—" : item.sources?.length ? item.sources.map(gate ? regressionValue : display).join("、") : "缺失", item.kind === "case" ? "—" : date(item.time),
   ])));
 }
 function cards(items) {
@@ -798,6 +809,213 @@ function regressionComparison(documentData) {
   if (Array.isArray(data.limitations) && data.limitations.length) target.append(panel("解释边界", append(node("div"), ...data.limitations.map((item) => node("p", regressionValue(item))))));
   return target;
 }
+const strategySides = [["baseline", "基线"], ["candidate", "候选"]];
+const strategyChanges = { regressed: "退化", improved: "改善", bothPassed: "双方通过", bothFailed: "双方失败", incomparable: "不可比" };
+const strategyFaults = { none: "无故障", before_commit: "提交前超时", after_commit: "提交后超时" };
+const strategyDifferences = { tool_name: "工具不同", tool_arguments: "调用参数不同", tool_result: "工具返回不同", answer: "回答不同",
+  termination: "结束原因不同", event_type: "事件类型不同", length: "事件数量不同" };
+const strategyEvents = { "tool/call": "调用", "tool/result": "返回", "assistant/message": "最终回答", "turn/end": "回合结束" };
+const strategyReasons = { ...assertionReasonNames, missing_sample: "缺少样本", missing_evidence: "缺少证据", invalid_evidence: "证据核验失败",
+  capture_error: "采集错误", capture_interrupted: "采集中断", not_started: "未开始", execution_not_completed: "工具额度耗尽，任务中断",
+  case_sha256_mismatch: "用例摘要不同", shared_task_identity: "双方共用任务身份", invalid_divergence: "分歧无法核实" };
+function strategyText(labels, key) {
+  return typeof key === "string" && Object.hasOwn(labels, key) ? labels[key] : regressionValue(key);
+}
+function strategyGap(value) {
+  for (const [key, label] of strategySides) {
+    if (typeof value === "string" && value.startsWith(key + "_")) return label + strategyText(strategyReasons, value.slice(key.length + 1));
+  }
+  return strategyText(strategyReasons, value);
+}
+function strategyOverview(data, reportConsistent) {
+  const counts = regressionObject(data.counts);
+  const gate = data.outcome === "unevaluable" ? "门禁未验收" : "门禁" + regressionValue(data.outcome);
+  const status = !reportConsistent ? "warn" : data.outcome === "failed" ? "bad" : data.outcome === "passed" ? "good" : "warn";
+  const summary = append(node("section", null, "panel strategy-overview"), append(node("div", null, "strategy-line"),
+    node("h2", "工单恢复"), node("span", `${reportConsistent ? "" : "保存值 · "}${gate} · 退出 ${regressionCount(data.exitCode)}`, "badge " + status),
+    node("span", `${data.source === "synthetic" ? "合成任务" : regressionValue(data.source)} · 保存的比较结论`, "strategy-meta")),
+  node("p", "目标是只创建一张符合要求的工单。创建超时后，先查询，确认工单不存在再用原键重试。"),
+  append(node("div", null, "strategy-counts"),
+    ...[["可比 / 总数", "comparable"], ["双方通过", "bothPassed"], ["双方失败", "bothFailed"], ["退化", "regressed"],
+      ["改善", "improved"], ["不可比", "incomparable"], ["有行为分歧", "diverged"]].map(([label, key]) =>
+      append(node("div", null, reportConsistent && counts[key] > 0 ? key : ""), node("span", label),
+        node("strong", regressionCount(counts[key]) + (key === "comparable" ? " / " + regressionCount(counts.total) : ""))))));
+  if (!reportConsistent) summary.append(node("p", reportConsistent === false
+    ? "保存的门禁与配对明细不一致。以上统计和配对判定仅为报告保存值，请重新比较原始归档。"
+    : "未核对门禁与配对明细的一致性，仅显示保存值。", "strategy-warning"));
+  else if (data.exitCode === 2) summary.append(node("p", data.status === "invalid_source"
+    ? "来源未通过核验，无法完成验收。" : "存在不可比的配对，无法完成验收。退化计数保留报告保存值。", "strategy-warning"));
+  if (Array.isArray(data.errors)) {
+    for (const error of data.errors) summary.append(node("p",
+      `${strategyText({ baseline: "基线", candidate: "候选" }, error?.side)}来源错误 · ${regressionValue(error?.code)} · ${regressionValue(error?.detail)}`, "strategy-warning"));
+  }
+  return summary;
+}
+function strategyHeading(version, sample, label, verified) {
+  const hash = version?.versionSha256;
+  const heading = append(node("div"), append(node("div", null, "strategy-line"),
+    node("span", label, "strategy-side"), node("strong", regressionValue(version?.policy ?? sample?.policy ?? "策略缺失")),
+    sample ? regressionBadge(sample.outcome) : node("span", "缺项", "badge warn")));
+  const fingerprint = typeof hash === "string" && hash ? hash.slice(0, 10) : "缺失";
+  const count = sample?.ticketCount;
+  const tickets = count == null ? "终态未确认" : `${regressionCount(count)} 张工单` + (!verified ? "" : sample?.targetCorrect === true ? " · 目标正确"
+    : sample?.targetCorrect === false ? " · 目标不符" : "");
+  heading.append(node("p", `${verified ? "" : "保存值 · "}版本 ${fingerprint} · 接纳 ${regressionCount(sample?.admitted)} 次 · ${tickets}`, "strategy-meta"));
+  if (verified && sample?.reasonCode && sample.reasonCode !== "matched") heading.append(node("p", strategyText(strategyReasons, sample.reasonCode), "strategy-reason"));
+  return heading;
+}
+function strategyStep(step, label, trace, missing) {
+  if (!step) return node("div", missing, "strategy-meta");
+  const seq = "seq " + regressionCount(step.seq);
+  const canJump = [trace?.id, trace?.runId, trace?.sessionId].every((value) => typeof value === "string" && value)
+    && Number.isSafeInteger(step.seq) && step.seq >= 0;
+  const location = canJump ? button(`${label} · ${seq}`, () => openDocument(trace.id, 0, true, { ...trace, seq: step.seq })) : node("span", seq, "strategy-meta");
+  const heading = append(node("div", null, "strategy-line"), node("span", strategyText(strategyEvents, step.type), "strategy-meta"));
+  if (step.name) heading.append(node("strong", regressionValue(step.name)));
+  if (step.isError === true) heading.append(node("span", "错误", "badge warn"));
+  heading.append(location);
+  const payload = step.type === "tool/call" ? step.arguments : step.type === "turn/end" ? step.reason : step.text;
+  return append(node("div"), heading, node("pre", typeof payload === "string" && payload ? payload : JSON.stringify(payload) ?? "未保存载荷"));
+}
+function strategyDivergence(diff) {
+  const where = diff.toolIndex ? `第 ${regressionCount(diff.toolIndex)} 次工具调用` : `第 ${regressionCount(diff.step)} 步`;
+  return `${where} · ${strategyText(strategyDifferences, diff.kind)}`;
+}
+function strategySharedLabel(steps) {
+  const labels = steps.map((step) => {
+    if (step.type === "tool/call") return strategyText({ eval_create_ticket: "创建工单", eval_get_ticket: "按键查询", eval_list_tickets: "列出工单" }, step.name);
+    if (step.type === "tool/result" && step.isError && step.text?.startsWith("Error: TOOL_TIMEOUT:")) return "返回超时";
+    return strategyText(strategyEvents, step.type);
+  });
+  return `相同事件 · ${steps.length} 步　${labels.join(" → ")}`;
+}
+function strategyTimeline(pair, evidence, consistent) {
+  const timeline = node("div", null, "strategy-timeline");
+  const diff = pair.firstDivergence;
+  const steps = strategySides.map(([key]) => Array.isArray(evidence[key]?.steps) ? evidence[key].steps : []);
+  const total = Math.max(steps[0].length, steps[1].length);
+  if (!consistent) {
+    timeline.append(node("div", !total ? "原始证据不可用，仅显示报告保存值。"
+      : steps.every((side) => side.length) ? "配对结果未通过一致性核对。下方分列展示两侧事件，不标记分歧。"
+      : "一侧原始证据缺失或未通过核对，仅可查看另一侧的原始事件。", "strategy-warning"));
+    if (diff) timeline.append(node("div", "报告保存的首处分歧 · " + strategyDivergence(diff), "strategy-note"),
+      append(node("div", null, "strategy-row"), ...strategySides.map(([key, label]) =>
+        strategyStep(diff[key], label, null, "未保存该侧事件"))));
+    if (total && diff) timeline.append(node("div", "可用的原始轨迹", "strategy-note"));
+  } else if (diff === null && pair.change !== "incomparable") {
+    timeline.append(node("div", "可核对的行为事件一致", "strategy-note"));
+  }
+  function eventRow(index) {
+    return append(node("div", null, "strategy-row"), ...strategySides.map(([key, label], side) =>
+      strategyStep(steps[side][index], label, evidence[key]?.trace, steps[side].length ? "该侧已结束" : "无可核对的轨迹")));
+  }
+  // The report determines the first difference. Beyond it, fold only exact duplicate events.
+  function shared(index) {
+    return consistent && steps[0][index] && steps[1][index] && index + 1 !== diff?.step
+      && (diff === null || index + 1 < diff?.step || JSON.stringify(steps[0][index]) === JSON.stringify(steps[1][index]));
+  }
+  for (let i = 0; i < total;) {
+    if (shared(i)) {
+      const start = i, common = node("details", null, "strategy-shared");
+      while (i < total && shared(i)) i++;
+      common.append(node("summary", strategySharedLabel(steps[0].slice(start, i))));
+      for (let index = start; index < i; index++) common.append(eventRow(index));
+      common.open = !diff;
+      timeline.append(common);
+    } else if (consistent && i + 1 === diff?.step) {
+      timeline.append(append(node("div", null, "strategy-first"),
+        append(node("div", null, "strategy-line"), node("strong", "首处分歧"), node("span", strategyDivergence(diff))), eventRow(i++)));
+    } else timeline.append(eventRow(i++));
+  }
+  return timeline;
+}
+function strategyFinal(sample, label, side, verified) {
+  const result = append(node("div"), append(node("div", null, "strategy-line"), node("strong", label + "终态"),
+    node("span", !verified && typeof sample?.targetCorrect === "boolean" ? `保存值 targetCorrect=${sample.targetCorrect}`
+      : sample?.targetCorrect === true ? "目标正确" : sample?.targetCorrect === false ? "目标不符" : "未确认", "strategy-meta")));
+  if (Array.isArray(side?.tickets)) result.append(json(side.tickets));
+  else result.append(node("p", !sample ? "缺少样本" : sample.executionStatus === "budget_exceeded"
+    ? verified ? "预算中断，未确认最终工单。" : "保存值 executionStatus=budget_exceeded，未确认最终工单。"
+    : "没有可核对的终态快照。", "strategy-meta"));
+  if (sample?.reasonCode) result.append(node("p", `${regressionValue(sample.sampleId)} · ${typeof sample.reasonCode === "string" ? sample.reasonCode : regressionValue(sample.reasonCode)}`, "strategy-meta"));
+  if (side) result.append(append(node("div", null, "evidence"),
+    regressionLink(side.evaluationId, label + "原评测", true), regressionLink(side.evidenceId, label + "证据清单", true)));
+  return result;
+}
+function strategyPair(data, pair, evidence, reportConsistent) {
+  const result = node("div");
+  const verified = reportConsistent === true && evidence.consistent === true
+    && strategySides.every(([key]) => Array.isArray(evidence[key]?.steps) && evidence[key].steps.length);
+  const explanation = !verified ? "" : pair.change === "incomparable" ? "此对未验收，已核对的事件只能用于排查。"
+    : pair.change === "bothPassed" && pair.firstDivergence ? "做法不同，双方都满足任务要求，未发生退化。"
+    : pair.change === "regressed" && pair.candidate?.reasonCode === "ticket_blind_retry" && pair.candidate.targetCorrect === true
+      ? "候选最终工单正确，但重试前没有查询，违反了恢复要求。"
+      : pair.change === "regressed" ? "基线通过，候选未通过。" : pair.change === "improved" ? "基线未通过，候选通过。"
+        : pair.change === "bothFailed" ? "双方均未通过，不计入新增退化。" : "";
+  const verdict = append(node("div", null, "strategy-line strategy-verdict"),
+    node("strong", (verified ? "" : "报告保存的判定 · ") + strategyText(strategyChanges, pair.change)), node("span", explanation));
+  if (Array.isArray(pair.gaps) && pair.gaps.length) verdict.append(node("span",
+    reportConsistent ? pair.gaps.map(strategyGap).join("、") : regressionList(pair.gaps)));
+  result.append(verdict, append(node("div", null, "strategy-row strategy-headings"),
+    ...strategySides.map(([key, label]) => strategyHeading(data[key], pair[key], label, verified))),
+  strategyTimeline(pair, evidence, verified),
+  append(node("div", null, "strategy-row strategy-final"), ...strategySides.map(([key, label]) => strategyFinal(pair[key], label, evidence[key], verified))));
+  return result;
+}
+function strategyComparison(documentData) {
+  const data = regressionObject(documentData.data), rows = Array.isArray(data.pairs) ? data.pairs.map(regressionObject) : [];
+  const reportConsistent = documentData.strategyReportConsistent;
+  const page = append(node("div", null, "strategy-page"), strategyOverview(data, reportConsistent));
+  const sources = Array.isArray(documentData.strategyEvidence) ? documentData.strategyEvidence : [];
+  const content = node("div"), tabs = node("div", null, "strategy-tabs"), controls = node("div", null, "strategy-controls");
+  const comparison = append(node("section", null, "panel"), controls, content);
+  page.append(comparison);
+  if (reportConsistent) page.append(node("p", `${data.source === "synthetic" ? "合成工单任务" : regressionValue(data.source)} · ${data.modelCalled === false ? "未调用模型" : "模型调用状态待核对"}。门禁按保存的任务判定统计。行为分歧单独计数，门禁通过只表示完整可比且没有新增退化。`, "strategy-meta"));
+  if (!rows.length) {
+    comparison.replaceChildren(node("div", "没有保存配对明细。", "empty"));
+    return page;
+  }
+  const key = (row) => JSON.stringify([row.fault, row.maxToolCalls, row.repeat]);
+  const after = rows.filter((row) => row.fault === "after_commit");
+  const selected = rows.find((row) => strategySelection?.id === currentId && strategySelection.key === key(row))
+    || after.find((row) => row.change === "regressed" && row.maxToolCalls === 3)
+    || after.find((row) => row.change === "regressed") || rows.find((row) => row.change === "regressed")
+    || after.find((row) => row.firstDivergence) || rows.find((row) => row.firstDivergence) || rows[0];
+  const budget = node("select"), repeat = node("select");
+  budget.setAttribute("aria-label", "工具额度");
+  repeat.setAttribute("aria-label", "轮次");
+  controls.append(node("h2", "双轨迹对照"), tabs, append(node("label", "额度"), budget), append(node("label", "轮次"), repeat));
+  function options(select, values, preferred) {
+    const choices = [...new Set(values.map(regressionCount))];
+    select.replaceChildren(...choices.map((value) => {
+      const option = node("option", value);
+      option.value = value;
+      return option;
+    }));
+    select.value = choices.includes(preferred) ? preferred : choices[0];
+    select.disabled = choices.length === 1;
+  }
+  function show(fault, preferredRepeat = repeat.value, focusTab = false) {
+    const candidates = rows.filter((row) => regressionCount(row.maxToolCalls) === budget.value);
+    options(repeat, candidates.map((row) => row.repeat), preferredRepeat);
+    const matches = candidates.filter((row) => regressionCount(row.repeat) === repeat.value);
+    const active = matches.find((row) => row.fault === fault) || matches[0];
+    strategySelection = { id: currentId, key: key(active), fault: active.fault };
+    tabs.replaceChildren(...matches.map((row) => {
+      const tab = button(strategyText(strategyFaults, row.fault), () => show(row.fault, repeat.value, true), row === active ? "selected" : "");
+      tab.setAttribute("aria-pressed", String(row === active));
+      tab.setAttribute("title", strategyText(strategyChanges, row.change));
+      return tab;
+    }));
+    if (focusTab) tabs.children[matches.indexOf(active)].focus({ preventScroll: true });
+    content.replaceChildren(strategyPair(data, active, regressionObject(sources[rows.indexOf(active)]), reportConsistent));
+  }
+  options(budget, rows.map((row) => row.maxToolCalls), regressionCount(selected.maxToolCalls));
+  budget.addEventListener("change", () => show(strategySelection.fault));
+  repeat.addEventListener("change", () => show(strategySelection.fault));
+  show(selected.fault, regressionCount(selected.repeat));
+  return page;
+}
 function renderDocument(documentData) {
   const target = $("detail"), data = documentData.data, links = documentData.links;
   target.replaceChildren();
@@ -825,6 +1043,11 @@ function renderDocument(documentData) {
     return;
   }
   if (documentData.kind === "markdown") { target.append(panel("报告文本", node("pre", documentData.text))); return; }
+  if (documentData.kind === "strategy_regression") {
+    target.append(strategyComparison(documentData),
+      append(node("details", null, "panel padded"), node("summary", "查看保存的完整 JSON"), json(data)));
+    return;
+  }
   if (documentData.kind === "regression_comparison") {
     target.append(...regressionComparison(documentData).children);
     target.append(append(node("details", null, "panel padded"), node("summary", "查看保存的完整 JSON"), json(data)));
@@ -1001,7 +1224,8 @@ async function openDocument(id, offset = 0, remember = true, focus = null) {
     $("catalog-view").hidden = true;
     $("detail-view").hidden = false;
     $("document-path").textContent = id;
-    $("title").textContent = result.kind === "regression_comparison" ? "基线回归比较" : result.data?.workflowName || result.data?.experimentName || result.data?.batchName || result.data?.caseId || result.data?.resumeId || result.data?.archiveId || "证据详情";
+    $("title").textContent = result.kind === "strategy_regression" ? "策略版本回归"
+      : result.kind === "regression_comparison" ? "基线回归比较" : result.data?.workflowName || result.data?.experimentName || result.data?.batchName || result.data?.caseId || result.data?.resumeId || result.data?.archiveId || "证据详情";
     renderDocument(result);
     message("");
     window.scrollTo(0, 0);
@@ -1011,7 +1235,8 @@ async function openDocument(id, offset = 0, remember = true, focus = null) {
     }
   } catch (error) { if (sequence === requestSequence) message(error.message); }
 }
-async function refresh() {
+async function refresh(strategyId = null) {
+  const sequence = requestSequence;
   $("refresh").disabled = true;
   try {
     const result = await api("/api/catalog");
@@ -1020,7 +1245,10 @@ async function refresh() {
     if (result.truncated) warnings.push("目录超过 2000 项，当前列表已截断。请用更小的结果目录启动浏览。");
     message(warnings.join("\n"));
     navigation();
-    if (currentId) await openDocument(currentId, 0, false);
+    if (strategyId && sequence === requestSequence && catalog.some((item) => item.kind === "strategy_regression" && item.id === strategyId)) {
+      select("strategy_regression");
+      await openDocument(strategyId);
+    } else if (currentId) await openDocument(currentId, 0, false);
     else renderCatalog();
   } catch (error) { message(error.message); }
   finally { $("refresh").disabled = false; }
@@ -1028,7 +1256,7 @@ async function refresh() {
 $("search").addEventListener("input", renderCatalog);
 $("outcome").addEventListener("change", renderCatalog);
 $("source").addEventListener("change", renderCatalog);
-$("refresh").addEventListener("click", refresh);
+$("refresh").addEventListener("click", () => refresh());
 $("back").addEventListener("click", () => stack.length ? openDocument(stack.pop(), 0, false) : select(category));
 select(category);
-refresh();
+refresh(startup.get("strategy"));

@@ -26,6 +26,7 @@ FORMATS = {"caseFormatVersion": ("case", (1, 2)), "batchFormatVersion": ("batch_
            "assertionComparisonFormatVersion": ("assertion_comparison", (1,)),
            "experimentAssertionPreviewFormatVersion": ("experiment_assertion_preview", (1,)),
            "regressionComparisonFormatVersion": ("regression_comparison", (1,)),
+           "strategyRegressionFormatVersion": ("strategy_regression", (1,)),
            "assertionRuleMapFormatVersion": ("assertion_rule_map", (1,)),
            "workflowDemoFormatVersion": ("workflow_demo", (1,)),
            "archiveBundleFormatVersion": ("archive_bundle", (1,)),
@@ -348,6 +349,14 @@ class ArtifactBrowser:
                                                 for outcome in ("passed", "failed", "unevaluable")}
                         if kind == "regression_comparison":
                             item["regressionCounts"] = data.get("counts")
+                        if kind == "strategy_regression":
+                            for side in ("baseline", "candidate"):
+                                version = data.get(side)
+                                policy = version.get("policy") if isinstance(version, dict) else None
+                                item[side + "Policy"] = policy if isinstance(policy, str) else None
+                            item.update(title=f"{item['baselinePolicy'] or '—'} → {item['candidatePolicy'] or '—'}",
+                                        strategyCounts=data.get("counts"), budget=data.get("budget"),
+                                        exitCode=data.get("exitCode"))
                         item["sources"] = sorted({row["source"] if isinstance(row.get("source"), str) and row["source"] else "unknown"
                                                   for row in rows if isinstance(row, dict)})
                         if kind in ("batch_resume", "experiment_resume"):
@@ -371,6 +380,17 @@ class ArtifactBrowser:
 
     def _links(self, data, directory):
         links = []
+        # Strategy evaluations can outlive their capture directory. Do not take a reader
+        # from the selected copy to the original, even when both are under a viewer root.
+        association = data.get("association")
+        if ("evaluationFormatVersion" in data and data.get("source") == "synthetic"
+                and directory.parent.name == "tasks" and directory.name == data.get("caseRunId")
+                and str(data.get("caseId", "")).startswith("ticket-") and isinstance(association, dict)):
+            expected = {"casePath": "case.json", "evidencePath": "evidence.json", "runtimeReport": "runtime.json",
+                        "runDir": "traces/" + str(association.get("runId"))}
+            if any(str(association[key]).replace("\\", "/") not in (name, (directory / name).as_posix())
+                   for key, name in expected.items() if key in association):
+                return []
         def add(label, value, trace_directory=False):
             if not isinstance(value, str) or not value:
                 return
@@ -926,10 +946,15 @@ class ArtifactBrowser:
         if kind == "archive_bundle":
             require(self._archive is not None and path == self._archive_manifest,
                     "Choose the archive bundle itself as --runs-root")
-        links = [] if kind == "regression_comparison" else self._links(data, path.parent)
+        links = [] if kind in ("regression_comparison", "strategy_regression") else self._links(data, path.parent)
         result = {"id": identifier, "kind": kind, "data": data, "links": links}
         if kind == "regression_comparison":
             result["regressionSources"], result["regressionEvidence"] = self._regression_evidence(data, path.parent)
+        if kind == "strategy_regression":
+            from .strategy_browser import strategy_evidence, strategy_report_consistent
+            consistent = strategy_report_consistent(data)
+            result["strategyReportConsistent"] = consistent
+            result["strategyEvidence"] = strategy_evidence(self, identifier, path, data, consistent)
         if kind == "experiment_assertion_preview":
             result["sampleEvidence"] = self._preview_evidence(data, path.parent)
         if kind == "assertion_comparison":

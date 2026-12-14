@@ -14,6 +14,22 @@ demo 输出两组明确的 casePath / evidencePath，第二组为 missing-file�
 
 退出码：`0` 为任务 passed，`1` 为普通断言 failed，`2` 为 unevaluable、输入格式错误或结果文件写入错误。参数用法错误也返回 `2`。格式无效时输出带 error 的简短 JSON，不能据此建立可信的用例关联。
 
+## 评分器变异测试
+
+[变异测试](grader-mutations.md)使用单独输出目录。生成的材料在 `cases/` 下，保留五个独立合成归档、派生断言用例以及故意构造的预算证据副本。只读核对时请按计划指定的 `casePath` 和 `evidencePath` 成对使用，不要将同一录制派生的样本当作多次独立任务。
+
+| 文件 | 约定 |
+| --- | --- |
+| `plan.json` | `graderMutationPlanFormatVersion=1`，含 `source=synthetic`、`modelCalled=false`、所选集合、样本及静态预期、变异清单、`sourcesSha256` 和 `inputsSha256`。路径相对于源码根或本次输出根，摘要按文件字节计算 |
+| `report.json` | `graderMutationReportFormatVersion=1`，`planSha256` 绑定计划原始字节。`baseline` 记录未变异副本的结果。`mutants` 按编号列出状态、原始与替换后源码摘要、所选观察值以及差异明细。`suites` 按集合统计分母、分数、存活编号及退出码 |
+| `summary.md` | 本轮汇总、触发变异的样本及最高差异层级、预期与实际字段，并提供用例和证据相对链接 |
+
+`killedBy` 记录命中样本，`level` 按任务判定、断言结论、原因码的顺序取该样本的最高差异层级。`differences` 保留对应字段及预期与实际值。多个命中不重复增加检出数。只有 `killed` 和 `survived` 进入分母。`invalid`、`timeout`、`error`、`not_run` 和 `unverified` 分别表示无效变异、超时、执行异常、未执行和完整性未确认。分母为零时 `score=null`。
+
+状态 `complete` 表示所选集合可完整计分，是否过门禁由存活项决定。`incomplete` 下的分数只描述有效变异，进程仍返回 2。`baseline_failed` 时不继续变异。`integrity_error` 撤销此前有效项的计分。提前中断或生成阶段出错可能没有报告。
+
+变异条目的 `not_run` 表示未执行该变异。若已启动的工作进程返回断言 `not_run`、录制或执行门禁、非法状态与原因组合，此观测归入 `error`，不能产生检出。按预期出现的预算证据矛盾与缺少特定工具调用的样本仍允许核对。
+
 ## 人工校准卡组与报告
 
 保存评测声明录制为 `complete` 时须有成功的录制检查，会话状态和已有的运行清单状态也要一致。保存的退出码、信号与执行证据相符。已声明的运行报告若与完成事实或预算中断原因冲突，拒绝入组。历史字段缺失与字段矛盾分别处理。
@@ -45,6 +61,10 @@ demo 输出两组明确的 casePath / evidencePath，第二组为 missing-file�
 - 比率保留 `numerator`、`denominator` 和 `value`，分母为 0 时 `value=null`。`summary.md` 用「—」标明无分母。完整核对要求计划、输入、重建报告和摘要一致，禁止把缺少任务的实验当成缩小分母后的有效实验。
 
 ## 策略版本回归
+
+本地工作台将这一格式识别为 `strategy_regression`。浏览响应保留原报告 `data`，另按 `data.pairs` 的索引提供 `strategyEvidence`。每项的 `baseline`、`candidate` 为可用侧的文件标识、轨迹定位信息、按序 `steps` 和终态 `tickets`，无法关联的一侧为 null。预算中断时 `tickets` 为 null。两侧展示事件与保存的首处分歧能够相互印证时才允许高亮。浏览字段不写回原始归档。
+
+顶层布尔值 `strategyReportConsistent` 检查保存的条件、分类、汇总和门禁是否相符。单对的 `consistent` 还要求两份原始证据可关联且首次差异相符。报告内部一致不保证所有证据仍存在。浏览核对不替代从归档重新评分。
 
 只有已核对的样本才包含 `evidencePath`、`evaluationPath` 和 `tracePath`。来源级错误在 `errors` 中保留 `side`、`code`、`directory`、`policy` 和表示异常类型的 `detail`。未显式选择策略时，错误记录中的 `policy` 可以为 null。不要把缺少链接解释为没有行为分歧。
 

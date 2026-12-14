@@ -19,7 +19,7 @@ class Element {
   trigger(type) { this.listeners.get(type)?.(); }
 }
 
-async function viewer(items, artifact = null, requests = []) {
+async function viewer(items, artifact = null, requests = [], hash = "#token=test-token") {
   const elements = new Map();
   const get = (id) => {
     if (!elements.has(id)) elements.set(id, new Element(id));
@@ -27,7 +27,7 @@ async function viewer(items, artifact = null, requests = []) {
   };
   const context = vm.createContext({
     document: { getElementById: get, createElement: (tag) => new Element(tag), createDocumentFragment: () => new Element("fragment") },
-    Node: Element, URLSearchParams, location: { hash: "#token=test-token" },
+    Node: Element, URLSearchParams, location: { hash },
     sessionStorage: { setItem() {}, getItem() { return null; } }, window: { scrollTo() {} },
     fetch: async (path) => {
       requests.push(path);
@@ -1727,4 +1727,240 @@ test("regression side evaluations reuse their own precise assertion event locato
     assert.equal(query.get("seq"), "109");
     assert.match(get("detail").textContent, /已定位 seq 109/);
   }
+});
+
+const strategyId = "runs:regression/report.json";
+const strategyHash = "#token=test-token&strategy=" + encodeURIComponent(strategyId);
+const strategyItem = { id: strategyId, kind: "strategy_regression", title: "ticket-reconcile → ticket-blind-retry",
+  path: "regression/report.json", outcome: "failed", status: "compared", sources: ["synthetic"], budget: "3", exitCode: 1,
+  strategyCounts: { regressed: 2, comparable: 3, total: 3 } };
+
+function strategyArtifact() {
+  const ticket = { ticketId: "T1", key: "request-001", title: "Replace keyboard" };
+  function side(id, name) {
+    return { evaluationId: `runs:${id}/evaluation.json`, evidenceId: `runs:${id}/evidence.json`, tickets: [ticket],
+      trace: { id: `runs:${id}/events.jsonl`, runId: id + "-run", sessionId: id + "-session" }, steps: [
+        { type: "tool/call", seq: 2, name: "eval_create_ticket", arguments: { key: ticket.key, title: ticket.title } },
+        { type: "tool/result", seq: 3, name: "eval_create_ticket", isError: true, text: "Error: TOOL_TIMEOUT: request-001" },
+        { type: "tool/call", seq: 4, name, arguments: name === "eval_get_ticket" ? { key: ticket.key } : { key: ticket.key, title: ticket.title } },
+        { type: "tool/result", seq: 5, name, isError: false, text: JSON.stringify(ticket) },
+        { type: "assistant/message", seq: 6, text: "done" }, { type: "turn/end", seq: 7, reason: { kind: "completed" } },
+      ] };
+  }
+  const strategyEvidence = [], pairs = [];
+  for (const [fault, repeat] of [["before_commit", 1], ["before_commit", 2], ["after_commit", 1]]) {
+    const id = fault + "-" + repeat;
+    const baseline = side("left-" + id, "eval_get_ticket"), candidate = side("right-" + id, "eval_create_ticket");
+    strategyEvidence.push({ consistent: true, baseline, candidate });
+    const sample = { sampleId: id, admitted: 2, ticketCount: 1, targetCorrect: true, outcome: "passed", reasonCode: "matched",
+      tracePath: "../private/events.jsonl", evaluationPath: "../private/evaluation.json", evidencePath: "../private/evidence.json" };
+    pairs.push({ fault, repeat, maxToolCalls: 3, change: "regressed", gaps: [], baseline: sample,
+      candidate: { ...sample, outcome: "failed", reasonCode: "ticket_blind_retry" },
+      firstDivergence: { step: 3, kind: "tool_name", toolIndex: 2, baseline: baseline.steps[2], candidate: candidate.steps[2] } });
+  }
+  return { kind: "strategy_regression", strategyReportConsistent: true, strategyEvidence, links: [], data: { pairs, exitCode: 1, outcome: "failed", status: "compared",
+    strategyRegressionFormatVersion: 1, source: "synthetic", modelCalled: false, budget: "3",
+    counts: { regressed: 3, improved: 0, bothPassed: 0, bothFailed: 0, incomparable: 0, comparable: 3, total: 3, diverged: 3 },
+    baseline: { policy: "ticket-reconcile", versionSha256: "a".repeat(64) },
+    candidate: { policy: "ticket-blind-retry", versionSha256: "b".repeat(64) } } };
+}
+
+test("strategy catalog gates, source filtering, search and startup require a matching catalog identity and kind", async () => {
+  for (const kind of ["evaluation", null]) {
+    const requests = [];
+    const get = await viewer(kind ? [{ ...strategyItem, kind }] : [strategyItem], null, requests,
+      kind ? strategyHash : strategyHash + "%2Funknown");
+    assert.deepEqual(requests, ["/api/catalog"]);
+    assert.equal(get("title").textContent, "实验");
+  }
+  const get = await viewer([strategyItem], strategyArtifact());
+  get("navigation").children.find((item) => item.children[1].textContent === "策略版本回归").trigger("click");
+  assert.equal(get("outcome-label").textContent, "门禁结论");
+  assert.match(get("catalog").textContent, /退化 2 · 可比 3 \/ 3/);
+  assert.match(get("catalog").textContent, /额度 3 · 退出 1/);
+  get("outcome").value = "passed"; get("outcome").trigger("change");
+  assert.match(get("catalog").textContent, /暂无匹配记录/);
+  get("outcome").value = "failed"; get("source").value = "live"; get("source").trigger("change");
+  assert.match(get("catalog").textContent, /暂无匹配记录/);
+  get("source").value = "synthetic"; get("search").value = "BLIND"; get("search").trigger("input");
+  findButton(get("catalog"), strategyItem.title).trigger("click");
+  await new Promise(setImmediate);
+  assert.equal(get("title").textContent, "策略版本回归");
+});
+
+test("strategy startup selects the after-commit regression, folds only shared steps and highlights both sides", async () => {
+  const artifact = strategyArtifact(), before = JSON.stringify(artifact), requests = [];
+  const get = await viewer([strategyItem], artifact, requests, strategyHash);
+  assert.equal(requests.length, 2);
+  assert.equal(get("title").textContent, "策略版本回归");
+  assert.equal(get("message").textContent, "");
+  const page = get("detail").children[0];
+  assert.match(page.textContent, /门禁未通过 · 退出 1/);
+  assert.match(page.textContent, /退化 3 .*有行为分歧 3/);
+  assert.match(page.textContent, /after_commit-1/);
+  assert.match(page.textContent, /候选最终工单正确.*重试前没有查询/);
+  assert.match(page.textContent, /ticket-reconcile.*ticket-blind-retry/);
+  assert.match(page.textContent, /基线终态 目标正确/);
+  const shared = descendants(page, "details");
+  assert.equal(shared.length, 2);
+  assert.equal(shared[0].open, false);
+  assert.match(shared[0].textContent, /相同事件 · 2 步.*返回超时.*TOOL_TIMEOUT/);
+  assert.match(shared[1].textContent, /最终回答.*done.*回合结束/);
+  const first = descendants(page, "div").find((item) => item.className === "strategy-first");
+  assert.match(first.textContent, /首处分歧 第 2 次工具调用 · 工具不同/);
+  assert.match(first.textContent, /eval_get_ticket.*"key":"request-001".*eval_create_ticket.*Replace keyboard/);
+  assert.ok(findButton(first, "基线 · seq 4") && findButton(first, "候选 · seq 4"));
+  assert.equal(JSON.stringify(artifact), before);
+});
+
+test("strategy condition and repeat selection preserve each step identity and restore the same pair after navigation", async () => {
+  const fixture = strategyArtifact(), requests = [];
+  const get = await viewer([strategyItem], (path) => {
+    const query = new URLSearchParams(path.split("?")[1]);
+    if (query.get("id") === strategyId) return fixture;
+    if (!query.has("seq")) return { kind: "markdown", text: "Approved destination" };
+    const seq = Number(query.get("seq"));
+    return { kind: "trace", offset: 0, nextOffset: null, focus: { seq, line: seq + 1 },
+      rows: [{ line: seq + 1, data: { event: { seq, type: "tool/result" } } }] };
+  }, requests, strategyHash);
+  findButton(get("detail"), "提交前超时").trigger("click");
+  const repeat = descendants(get("detail"), "select")[1];
+  repeat.value = "2"; repeat.trigger("change");
+  for (const [side, label, seq] of [["baseline", "基线", 4], ["candidate", "候选", 5]]) {
+    const source = fixture.strategyEvidence[1][side];
+    findButton(get("detail"), `${label} · seq ${seq}`).trigger("click");
+    await new Promise(setImmediate);
+    const query = new URLSearchParams(requests.at(-1).split("?")[1]);
+    assert.deepEqual(Object.fromEntries(query), { ...source.trace, offset: "0", seq: String(seq) });
+    assert.match(get("detail").textContent, new RegExp("已定位 seq " + seq));
+    get("back").trigger("click"); await new Promise(setImmediate);
+    assert.equal(descendants(get("detail"), "select")[1].value, "2");
+    assert.match(get("detail").children[0].textContent, /before_commit-2/);
+    for (const [action, key] of [["原评测", "evaluationId"], ["证据清单", "evidenceId"]]) {
+      findButton(get("detail"), label + action).trigger("click");
+      await new Promise(setImmediate);
+      assert.equal(new URLSearchParams(requests.at(-1).split("?")[1]).get("id"), source[key]);
+      get("back").trigger("click"); await new Promise(setImmediate);
+    }
+  }
+  assert.equal(requests.some((url) => url.includes("private")), false);
+});
+
+test("strategy equivalent behavior, budget stops and missing samples stay distinct from regression", async () => {
+  const artifact = strategyArtifact(), data = artifact.data;
+  data.budget = "all"; data.exitCode = 2; data.outcome = "unevaluable";
+  data.counts = { comparable: 1, total: 3, bothPassed: 1, bothFailed: 0, regressed: 0, improved: 0, incomparable: 2, diverged: 2 };
+  Object.assign(data.pairs[2], { candidate: data.pairs[2].baseline, change: "bothPassed" });
+  Object.assign(data.pairs[0], { maxToolCalls: 2, change: "incomparable", gaps: ["baseline_execution_not_completed"] });
+  Object.assign(data.pairs[0].baseline, { ticketCount: null, targetCorrect: null, outcome: "unevaluable",
+    executionStatus: "budget_exceeded", reasonCode: "execution_not_completed" });
+  artifact.strategyEvidence[0].baseline.tickets = null;
+  Object.assign(data.pairs[1], { maxToolCalls: 2, change: "incomparable", gaps: ["candidate_missing_sample"], firstDivergence: null, candidate: null });
+  Object.assign(artifact.strategyEvidence[1], { consistent: false, candidate: null });
+  const get = await viewer([strategyItem], artifact, [], strategyHash);
+  const page = get("detail").children[0];
+  assert.match(page.textContent, /门禁未验收 · 退出 2/);
+  assert.match(page.textContent, /做法不同.*未发生退化/);
+  const [budget, repeat] = descendants(page, "select");
+  budget.value = "2"; budget.trigger("change");
+  assert.match(page.textContent, /不可比.*基线工具额度耗尽/);
+  assert.match(page.textContent, /基线终态 未确认 预算中断/);
+  assert.ok(findButton(page, "基线 · seq 4"));
+  repeat.value = "2"; repeat.trigger("change");
+  assert.match(page.textContent, /候选缺少样本/);
+  assert.doesNotMatch(page.textContent, /事件一致/);
+  assert.ok(findButton(page, "基线 · seq 4"));
+  assert.equal(findButton(page, "候选 · seq 4"), null);
+});
+
+test("strategy saved-only payloads remain literal and cannot supply navigation or a verified first difference", async () => {
+  const artifact = strategyArtifact(), attack = '<img src=x onerror="alert(1)">';
+  artifact.data.pairs[2].firstDivergence.candidate = { type: "tool/result", seq: 99, text: attack };
+  for (const mode of ["saved", "one-side", "conflict"]) {
+    const payload = structuredClone(artifact);
+    if (mode === "saved") delete payload.strategyEvidence;
+    else {
+      payload.strategyEvidence[2].consistent = false;
+      if (mode === "one-side") payload.strategyEvidence[2].candidate = null;
+    }
+    const get = await viewer([strategyItem], payload, [], strategyHash);
+    const page = get("detail").children[0];
+    assert.equal(descendants(page, "img").length, 0);
+    assert.ok(literalText(page).includes(attack));
+    assert.match(page.textContent, /报告保存的首处分歧/);
+    assert.match(page.textContent, /保存值 targetCorrect=true/);
+    assert.doesNotMatch(page.textContent, /目标正确|候选最终工单正确|未查明原工单状态就重试/);
+    assert.equal(descendants(page, "div").some((item) => item.className === "strategy-first"), false);
+    assert.equal(findButton(page, "候选 · seq 99"), null);
+    assert.equal(Boolean(findButton(page, "基线 · seq 4")), mode !== "saved");
+    assert.equal(Boolean(findButton(page, "候选原评测")), mode === "conflict");
+    if (mode === "saved") {
+      assert.match(page.textContent, /仅显示报告保存值/);
+      assert.equal(descendants(page, "button").some((item) => /seq|原评测|证据清单/.test(item.text)), false);
+    }
+  }
+});
+
+test("strategy inconsistent gate or pair data suppress interpretation and highlights but keep the saved values", async () => {
+  for (const changed of ["pair", "counts"]) {
+    const artifact = strategyArtifact();
+    artifact.strategyReportConsistent = false;
+    if (changed === "pair") artifact.data.pairs[2].change = "bothPassed";
+    else artifact.data.counts.regressed = 0;
+    const before = JSON.stringify(artifact);
+    const get = await viewer([strategyItem], artifact, [], strategyHash);
+    const page = get("detail").children[0];
+    findButton(page, "提交后超时").trigger("click");
+    assert.match(page.textContent, /保存的门禁与配对明细不一致/);
+    assert.match(page.textContent, changed === "pair" ? /报告保存的判定 · 双方通过/ : /退化 0/);
+    assert.match(page.textContent, /保存值 targetCorrect=true/);
+    assert.match(page.textContent, /ticket_blind_retry/);
+    assert.doesNotMatch(page.textContent, /目标正确|双方都满足任务要求|候选最终工单正确|未查明原工单状态就重试/);
+    assert.equal(descendants(page, "div").some((item) => item.className === "strategy-first"), false);
+    assert.ok(findButton(page, "候选 · seq 4"));
+    assert.equal(JSON.stringify(artifact), before);
+  }
+});
+
+test("strategy unverified budget claims stay literal when the source is missing", async () => {
+  const artifact = strategyArtifact();
+  artifact.strategyReportConsistent = false;
+  artifact.data.pairs[2].candidate.executionStatus = "budget_exceeded";
+  artifact.strategyEvidence[2].candidate = null;
+  const get = await viewer([strategyItem], artifact, [], strategyHash);
+  const page = get("detail").children[0];
+  assert.doesNotMatch(page.textContent, /预算中断/);
+  assert.match(page.textContent, /保存值 executionStatus=budget_exceeded/);
+  assert.equal(findButton(page, "候选 · seq 4"), null);
+});
+
+test("strategy empty reports preserve source errors and never infer successful or complete checks", async () => {
+  const artifact = strategyArtifact();
+  Object.assign(artifact.data, { pairs: [], status: "invalid_source", exitCode: 2, outcome: "unevaluable",
+    counts: {}, errors: [{ side: "baseline", code: "invalid_source", detail: "TypeError" }] });
+  const get = await viewer([strategyItem], artifact, [], strategyHash);
+  const page = get("detail").children[0];
+  assert.match(page.textContent, /可比 \/ 总数 缺失 \/ 缺失/);
+  assert.match(page.textContent, /基线来源错误 · invalid_source · TypeError/);
+  assert.match(page.textContent, /没有保存配对明细/);
+  assert.equal(descendants(page, "button").length, 0);
+});
+
+test("strategy equal events expand by default even when both tasks failed and the gate passed", async () => {
+  const fixture = strategyArtifact(), pair = fixture.data.pairs[2], sources = fixture.strategyEvidence[2];
+  Object.assign(pair, { change: "bothFailed", firstDivergence: null, baseline: { ...pair.candidate } });
+  sources.baseline.steps = structuredClone(sources.candidate.steps);
+  Object.assign(fixture.data, { pairs: [pair], outcome: "passed", exitCode: 0, counts:
+    { total: 1, comparable: 1, bothPassed: 0, bothFailed: 1, regressed: 0, improved: 0, incomparable: 0, diverged: 0 } });
+  fixture.strategyEvidence = [sources];
+  const get = await viewer([strategyItem], fixture, [], strategyHash);
+  const page = get("detail").children[0];
+  assert.match(page.textContent, /门禁通过 · 退出 0/);
+  assert.match(page.textContent, /双方均未通过，不计入新增退化/);
+  assert.match(page.textContent, /可核对的行为事件一致/);
+  assert.doesNotMatch(page.textContent, /首处分歧/);
+  const shared = descendants(page, "details");
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].open, true);
+  assert.ok(findButton(shared[0], "候选 · seq 7"));
 });
