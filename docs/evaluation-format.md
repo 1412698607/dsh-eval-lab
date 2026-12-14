@@ -14,6 +14,25 @@ demo 输出两组明确的 casePath / evidencePath，第二组为 missing-file�
 
 退出码：`0` 为任务 passed，`1` 为普通断言 failed，`2` 为 unevaluable、输入格式错误或结果文件写入错误。参数用法错误也返回 `2`。格式无效时输出带 error 的简短 JSON，不能据此建立可信的用例关联。
 
+## 人工校准卡组与报告
+
+保存评测声明录制为 `complete` 时须有成功的录制检查，会话状态和已有的运行清单状态也要一致。保存的退出码、信号与执行证据相符。已声明的运行报告若与完成事实或预算中断原因冲突，拒绝入组。历史字段缺失与字段矛盾分别处理。
+
+[人工校准](grader-calibration.md)读取同目录 `case.json`、`evidence.json`、`evaluation.json`、证据声明的运行报告和独立录制子目录。录制须通过当前完整性检查，有一个可关联的会话，包含匹配的任务与回合结束。工具参数支持当前文件、工单样本使用的字符串字段，工具返回须能按调用 ID 关联且为文本。只有平铺录制或没有保存评测的归档不适用。
+
+使用 `--index` 时，输入为非空 JSON 数组。每项有 `id`、`caseRunId`、`source` 和 `sourceFiles`。编号为至少两位的 ASCII 数字字符串，保留前导零。来源为 `live` 或 `synthetic`，描述被评任务的历史来源。文件映射用相对 `--root` 的正斜线路径作键，原始文件字节的小写 SHA-256 作值。六文件旧索引须覆盖用例、证据、原评测、运行报告、轨迹和会话状态。七文件索引另含 `run.json`。若旧索引未含运行清单，只从此次准备起绑定其字节。
+
+| 产物 | 内容与范围 |
+| --- | --- |
+| `manifest.json`、`manifest.sha256` | `calibrationDeckFormatVersion=1`。逐项记录编号、卡片摘要、来源身份、原始证据绝对路径及任务内文件摘要。准备完成后不再依赖外部索引，原任务须保留在原位置。清单不用于盲评展示 |
+| `cards/<编号>.json` | 冻结输入和初始文件、执行与录制状态、按序事件、快照。返回用 `callSeq` 指向调用。快照状态为 `missing`、`incomplete` 或 `complete`，按可用性展示文件、工单和接纳次数等事实，隐藏程序判定及断言 |
+| `judgments/<编号>.json` 和同名 `.sha256` | `calibrationJudgmentFormatVersion=1`。通过 `cardSha256` 与 `bindingSha256` 关联卡片和来源。`judgment` 含 `label`、非空 `reason`、是否标记认出 `recognized` 和是否转录旧判断 `prior`。未判样本没有记录 |
+| 独立目录中的 `report.json`、`report.md` | `calibrationReportFormatVersion=1`，`modelCalled=false` 仅指本次校准。包含总数、已判、待判和待判编号。只对已判条目输出对照、当前原因与可用的事件位置。历史诊断不可用时显式标记 |
+
+`saved` 和 `fresh` 分别按整体、来源及是否标记认出统计。矩阵的行与列均使用 `passed`、`failed`、`unevaluable`，行是人工判断，列是程序判断。`comparable` 只计双方均可二分类的样本。两个分歧方向各自以对应人工标签下的可比数为分母，分母为零时 `value=null`。不可评与未判分开。
+
+`ruleChanges` 记录候选与当前重评的差异，包括变更位置、字段名和两份断言数组的 `snapshot_digest`。可比时标记为 `toward`、`away`、`stillAgree` 或 `stillDisagree`，分别表示转为一致、转为分歧、保持一致、仍有分歧。人工、当前或候选任一方不可评时为 `incomparable`。每份报告保留生成时的判读进度。
+
 ## 合成策略对照产物
 
 [策略对照实验](strategy-experiment.md)沿用版本 2 的单任务用例和证据。在任务目录外增加独立的计划、报告与 Markdown 摘要。现有实验清单和回归门禁格式保持不变。
@@ -24,6 +43,26 @@ demo 输出两组明确的 casePath / evidencePath，第二组为 missing-file�
 - `report.json` 的 `strategyReportFormatVersion` 为整数 1。`planSha256` 和 `caseSha256` 使用项目的 `snapshot_digest` 计算。每条 `observations` 记录单次重评、接纳次数、事件位置、相对证据入口和任务内各输入文件的字节摘要。预算停止保留 `outcome=unevaluable`、`executionStatus=budget_exceeded`，`path`、`ticketCount` 和 `targetCorrect` 置为 null。
 - `byPolicy` 按策略汇总，`strata` 按故障与预算分别汇总。`comparisons` 按相对基线的变化分类，`pairs` 给出每对的 `baseline`、`candidate`、`change` 和 `admittedDelta`。后者为候选接纳数减去基线接纳数，即使评分不可比也保留已知的次数差。
 - 比率保留 `numerator`、`denominator` 和 `value`，分母为 0 时 `value=null`。`summary.md` 用「—」标明无分母。完整核对要求计划、输入、重建报告和摘要一致，禁止把缺少任务的实验当成缩小分母后的有效实验。
+
+## 策略版本回归
+
+只有已核对的样本才包含 `evidencePath`、`evaluationPath` 和 `tracePath`。来源级错误在 `errors` 中保留 `side`、`code`、`directory`、`policy` 和表示异常类型的 `detail`。未显式选择策略时，错误记录中的 `policy` 可以为 null。不要把缺少链接解释为没有行为分歧。
+
+[版本采集与比较](strategy-regression.md)沿用合成工单任务的用例、录制及判分格式，新增两种归档层文件和一份版本化比较报告。
+
+| 产物 | 核对方式 |
+| --- | --- |
+| `plan.json` | `strategyVersionPlanFormatVersion=1`。包含 `experimentId`、策略名、轮次、六组输入和预分配样本。没有固定行为预期表。`policySha256` 为 `policy.js.txt` 的原始字节摘要，`versionSha256` 为 `snapshot_digest({"policy": 策略名, "policySha256": 脚本摘要})` |
+| `manifest.json` | `strategyVersionManifestFormatVersion=1`。这里的 `planSha256` 按 `plan.json` 实际文件字节计算。`tasks` 按计划顺序记录 `caseRunId`、状态、目录清单和文件 SHA-256。未产生任务目录时 `directories` 为 null |
+| `report.json` | `strategyRegressionFormatVersion=1`。含 `source=synthetic`、`modelCalled=false`、字符串形式的额度选择、双方版本信息、`counts`、`pairs`、`errors`、`outcome`、`hasRegressions` 和 `exitCode`。同目录 `summary.md` 提供表格和双方证据链接 |
+
+采集状态分为 `captured`、`error`、`interrupted` 和 `not_started`。任务正常结束但行为断言失败仍可被采集。额度耗尽也能留下已核实的中断前缀，工单数和目标正确性在比较中保留为 null。已采集任务缺少清单内文件时以 `missing` 标明，不能与执行错误混淆。异常或中断任务的已知状态暂存文件只作为残留材料登记，不能作为完整录制使用。
+
+双方元数据中的 `archiveKind` 为 `version`（单策略快照）或 `experiment`（严格复验的完整策略矩阵）。`archiveSha256` 对实际材料清单取规范摘要，不含归档根的绝对位置。相同版本可有不同独立运行，不能用相同任务身份配对自身。无法确认整个来源时，状态为 `invalid_source`，不使用该侧的判定。
+
+每个 `pairs` 条目含 `fault`、`maxToolCalls`、`repeat`、`caseSha256`、两侧样本、`change`、`gaps` 和 `firstDivergence`。在有效配对中，`regressed`、`improved`、`bothPassed`、`bothFailed` 只依赖任务总判定。有缺口时为 `incomparable`。有证据的行为差异另计入 `counts.diverged`。不可比与已确认退化可以同时存在，退出 2 时仍应检查 `hasRegressions`。
+
+首次差异用 `step` 和 `toolIndex` 分别表示从 1 开始的行为事件位置及工具调用次序，工具调用和返回分别占一步。两侧的 `seq` 保留原录制序号，工具事件还包含 `callSeq`、`resultSeq`。类别有 `tool_name`、`tool_arguments`、`tool_result`、`answer`、`termination`、`event_type`、`length`。JSON 参数和可解析为 JSON 的成功载荷按结构及类型比较，错误和回答按原文比较。首次差异为 null 时，须结合 `gaps` 区分无差异和缺少可核实的对照。
 
 ## 策略 CI 公开产物
 

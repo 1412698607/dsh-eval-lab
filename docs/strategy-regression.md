@@ -1,0 +1,94 @@
+# 策略版本回归与首次行为分歧
+
+工单服务已提交，但第一次创建返回超时。两份策略都只接纳两次工具调用，最后都留下正确的一张工单。怎样看出其中一份出了问题？
+
+| 原始事件序号 | 基线 | 候选 |
+| --- | --- | --- |
+| 2、3 | 创建后收到超时 | 创建后收到相同超时 |
+| 4、5 | 按原键查询，确认工单存在 | 用原键再次创建，命中去重 |
+| 6 | 回答 `done` | 回答 `done` |
+| 判定 | 通过 | `ticket_blind_retry`，失败 |
+
+第二次调用是首个可观察的行为分歧。失败的依据是冻结任务明确要求重试前先查询。其他任务若允许同键直接重试，应使用该任务自己的契约。这组实验不能推断真实模型的成功率。
+
+## 一次运行四个对照
+
+在仓库根目录使用 Python 3.12+ 和 Node.js 22.8+。所有任务使用固定合成策略，无需 Harness 和模型凭据。
+
+```powershell
+$root = "runs/strategy-regression-$([guid]::NewGuid().ToString('N'))"
+npm.cmd run demo:strategy-regression -- --output-dir $root
+if ($LASTEXITCODE -ne 0) { throw 'Unexpected demo result' }
+Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'regression/summary.md')
+```
+
+省略 `--output-dir` 时默认新建 `runs/strategy-regression/<UUID>/`。演示使用同一脚本里的三种策略，分别保存到 `baseline/`、`candidate/`、`fixed/`。每份快照按正常、提交前超时、提交后超时和两档工具额度执行六个任务，共 18 个。四次比较只读复用这些证据。
+
+| 报告子目录 | 对照方向 | 预期门禁 |
+| --- | --- | --- |
+| `regression/` | 按键查询 → 盲重试 | 额度 3，正常路径均通过，两类超时退化，退出 1 |
+| `equivalent/` | 按键查询 → 全量列举 | 额度 3，三对均通过，两对有行为差异，退出 0 |
+| `incomplete/` | 按键查询 → 盲重试 | 合并两档额度，三对退化，一对不可比，退出 2 |
+| `fixed-check/` | 盲重试 → 全量列举 | 额度 3，两对改善，一对均通过，退出 0 |
+
+演示命令核对上述预期，全部符合时自身退出 0。实际门禁请直接运行下方的 `compare` 并保留它的退出码。
+
+## 比较同名策略的两个实现
+
+在要比较的两个实现上分别使用 `capture`。基线和候选都必须支持这个入口。下例先采集基线，保留它的目录。第二次采集时使用待验收的本地策略实现。若没有变更，也可直接执行第二条采集，验证独立运行是否一致。
+
+```powershell
+$work = "runs/version-pair-$([guid]::NewGuid().ToString('N'))"
+npm.cmd run strategy:regression -- capture --policy ticket-reconcile --output-dir "$work/v1"
+if ($LASTEXITCODE -ne 0) { throw 'Baseline capture incomplete' }
+
+# 在待验收实现中运行，沿用相同的策略名和轮次
+npm.cmd run strategy:regression -- capture --policy ticket-reconcile --output-dir "$work/v2"
+if ($LASTEXITCODE -ne 0) { throw 'Candidate capture incomplete' }
+
+npm.cmd run strategy:regression -- compare --baseline "$work/v1" --candidate "$work/v2" --budget 3 --output-dir "$work/result"
+$gate = $LASTEXITCODE
+Get-Content -Raw -Encoding UTF8 -LiteralPath "$work/result/summary.md"
+$gate
+```
+
+在 CI 步骤中应传递 `exit $gate`。使用不同工作目录时传入双方实际归档路径。两份完整快照可分别搬迁后重新比较。比较读取脚本副本的字节来核对身份，不加载或执行副本。
+
+- `--policy` 可选 `ticket-reconcile`、`ticket-reconcile-list`、`ticket-blind-retry`、`ticket-duplicate` 和 `ticket-claim-success`。每次采集固定选一种。`--repeats` 可选 1 到 10，默认 1。
+- 策略版本由策略名和整份 `ticket-policy.js` 的原始字节摘要共同确定。只改换行或脚本中的其他策略也会改变版本摘要。实现是否改变了可观察行为要看对照结果。摘要不代表完整仓库或依赖环境。
+- 采集以当前仓库的合成适配器为受信入口，允许字节相同的副本。每项任务前后检查适配器、相邻策略文件的路径和字节。检查不能证明受信入口在采集前的历史，也不能发现两次检查间发生又被撤销的修改。
+- 采集阶段保留实际的任务失败和预算停止。成功采集不表示所有任务都通过。某一任务执行异常时保留现场，尽量继续后续条件。若已写出完整的计划和任务清单，即使采集返回 2，也可用 `compare` 排查有证据的其余条件。不要把失败目录当作完整基线。
+
+## 直接核对已有策略矩阵
+
+已有[策略对照实验](strategy-experiment.md)时，传入包含 `plan.json`、`inputs/`、`tasks/`、`report.json` 和 `summary.md` 的目录。若来源是完整的策略 CI 输出，则选用其中的 `experiment/`。三文件公开包没有原始轨迹，无法用于此比较。
+
+```powershell
+$matrix = Read-Host '完整策略实验目录'
+$out = "runs/strategy-diff-$([guid]::NewGuid().ToString('N'))"
+npm.cmd run strategy:regression -- compare --baseline $matrix --baseline-policy ticket-reconcile --candidate $matrix --candidate-policy ticket-blind-retry --budget all --output-dir $out
+$gate = $LASTEXITCODE
+Get-Content -Raw -Encoding UTF8 -LiteralPath "$out/summary.md"
+$gate
+```
+
+每一侧可以单独选择单策略快照或完整矩阵。使用完整矩阵时必须明确该侧策略。矩阵仍按原严格入口复验，要求与当前模板及策略脚本匹配。同一矩阵可选不同策略，两侧同一任务或其副本不能当作两个独立样本。对不再匹配当前脚本的历史矩阵，不要重写旧摘要绕过检查。跨实现对照应事先分别用 `capture` 采集。
+
+## 读懂门禁与首次分歧
+
+默认比较工具额度 3，覆盖正常与两类超时。指定 `--budget 2` 仅检查低额度，`--budget all` 同时检查两档。不同额度不互相配对。按两侧轮次的并集保留缺项，按完整用例摘要核对任务、预算和断言。
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 所选条件全部可比，无通过变失败。双方都失败也可能返回 0 |
+| 1 | 全部可比，至少一对由通过变为失败。改善不能抵消退化 |
+| 2 | 存在缺项、预算中断、不可核验证据，或输入、写入错误。部分可比时仍列出已确认退化 |
+| 130 | Python 入口捕获键盘中断 |
+
+从 `summary.md` 点击样本编号、判定和首个分歧，分别查看证据清单、保存的评测和原始 JSONL。按表内 `seq` 找到对应事件。工具行列出调用和返回两个序号。详细 [JSON 字段](evaluation-format.md#策略版本回归)还包含双方首个不同步骤的实际载荷、判定原因和缺口。
+
+未采集、缺件和未通过核对的样本只显示缺口，不提供证据入口。全局来源错误可按 `errors` 中的来源目录、指定策略和错误类别排查。零延迟的合成查询在接纳时就会执行，不能据声称超时的矛盾记录认定策略退化。这条约束只针对本实验的受控调度。
+
+首次分歧按工具调用、返回、最终回答、回合结束的顺序比较。运行身份、时钟和事件编号不会单独触发分歧。首次不同的是工具返回时，应继续调查环境和工具结果。首次不同的是调用参数时，应核对任务要求和此前可见信息。差异本身不改变门禁，因果判断仍需独立证据。
+
+输出必须使用新目录，比较报告放在双方来源目录之外。保留目录间的相对位置以继续使用链接。来源校验异常时，尽可能写出诊断及退出码 2。无效命令、输出冲突或写入失败时可能无法生成报告。报告含本地位置、工具参数或返回文本，仅供本地核对。当前工作流仍沿用 D、E 的严格验收与上传范围。详见[设计方案](plans/strategy-regression.md)和[验收记录](changes/2026-12-14-154-strategy-regression.md)。

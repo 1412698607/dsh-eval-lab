@@ -4,6 +4,8 @@
 
 [当前能力与验证矩阵](docs/capabilities.md)汇总实现范围、最短复现入口、历史真实证据和未覆盖边界。
 
+用 `npm.cmd run calibrate -- prepare --evidence <任务目录>/evidence.json --output-dir <新卡组目录>` 从已有录制准备[人工盲评卡组](docs/grader-calibration.md)。先查看不含程序评分的任务和轨迹，记录判断及理由后再揭晓该条结果。离线报告分别核对原判、当前重评和候选规则，未判样本不进入统计。卡片含原始任务与工具文本，请保存在本地。
+
 在新 checkout 中运行可浏览的合成工作流，需要 Python 3.12+ 和 Node.js 22.8+，无需安装 Harness 或配置模型：
 
 ```powershell
@@ -19,6 +21,8 @@ npm.cmd run demo:workflow -- --generate-only
 用 `npm.cmd run candidate -- --evidence <任务目录>/evidence.json --output-dir <新目录>` 从一次失败中提取必需的失败断言和前置依赖。按[回归候选示例](docs/regression-candidates.md)选取盲重试反例，在同一轨迹上复验后交由人工审核。候选不会自动加入基线。
 
 运行 `npm.cmd run demo:strategy`，在相同任务、故障和工具预算下比较五种工单恢复策略。默认执行 60 个合成任务，不调用模型。打开输出目录中的 `summary.md` 查看任务通过、可评覆盖、重复建单和工具接纳次数，再点开双方证据。用 `npm.cmd run demo:strategy -- --verify <实验目录>` 只读复验。详见[策略可靠性对照实验](docs/strategy-experiment.md)。
+
+运行 `npm.cmd run demo:strategy-regression` 查看[策略版本回归与首次行为分歧](docs/strategy-regression.md)。从 `regression/summary.md` 可定位两份策略在第二次工具调用上的差异。用 `npm.cmd run strategy:regression -- capture` 分别采集版本，使用 `compare` 离线核对，或直接选取既有策略矩阵中的两组任务。门禁退出 0、1、2 分别表示可比且无退化、确认退化、覆盖不足或检查失败。
 
 运行 `npm.cmd run check:strategy-ci` 可在本地复现[策略 CI 作业](docs/strategy-experiment.md#在-ci-中生成公开报告)的生成与核对流程。它固定运行两轮，重新检查原始证据，再将公开摘要、统计与校验清单写到独立的 `artifacts/`。用 `npm.cmd run check:strategy-ci -- --verify <输出根目录>` 可从完整实验只读重建这三份文件并比对。下载包仅含公开数据。
 
