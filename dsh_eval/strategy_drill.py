@@ -10,6 +10,7 @@ from . import workflow_bundle
 from .candidate import _publish, _stage
 from .drill_report import checked_files
 from .drill_runner import DrillProcessError, run_drill
+from .evaluate import inspection_session
 from .formats import parse_json, require
 from .runner import ROOT
 from .strategy_experiment import _directory, _files, _inventory, _json, _read
@@ -53,6 +54,8 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--output-dir", help="Create a new directory for all drill evidence and public files.")
     mode.add_argument("--verify", help="Recheck a complete drill directory without running policies or writing files.")
+    parser.add_argument("--inspect-mode", choices=("single", "worker"), default="worker",
+                        help="Node inspector mode for the offline recheck only (default worker).")
     parser.add_argument("--github-output", action="store_true",
                         help="Append the verified two-file digest to GITHUB_OUTPUT after generation.")
     try:
@@ -84,7 +87,8 @@ def main(argv=None):
             _inventory(root, EVIDENCE)
 
         phase = "verification failed, check snapshots, comparisons and observed exits"
-        files = checked_files(root, exits)
+        with inspection_session(args.inspect_mode):
+            files = checked_files(root, exits)
         phase = "artifact verification failed" if verify else "artifact publication failed"
         artifacts = _artifacts(root, exits, files, verify=verify)
         if args.github_output:

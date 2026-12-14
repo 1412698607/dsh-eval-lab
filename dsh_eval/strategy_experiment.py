@@ -10,6 +10,7 @@ from uuid import UUID, uuid4, uuid5
 
 from .archive_paths import _is_link
 from .environment import snapshot_digest
+from .evaluate import inspection_session
 from .formats import load_json, parse_json, require
 from .runner import ROOT, run_synthetic_case
 from .strategy_evidence import assert_sample_unchanged, inspect_sample
@@ -190,12 +191,20 @@ def main(argv=None):
     parser.add_argument("--output-dir", help="New directory to create for this experiment.")
     parser.add_argument("--repeats", type=int, choices=range(1, 11), help="Repeats per condition (default 2).")
     parser.add_argument("--verify", help="Recheck a saved directory offline without executing policies.")
-    args = parser.parse_args(argv)
+    parser.add_argument("--inspect-mode", choices=("single", "worker"),
+                        help="Node inspector mode for --verify only (default worker).")
+    try:
+        args = parser.parse_args(argv)
+        if args.inspect_mode is not None and args.verify is None:
+            parser.error("--inspect-mode requires --verify")
+    except SystemExit as exit:
+        return exit.code
     try:
         if args.verify is not None:
-            require(args.output_dir is None and args.repeats is None, "Use --verify alone")
+            require(args.output_dir is None and args.repeats is None, "Cannot use --verify with generation options")
             directory = Path(args.verify)
-            report = verify_experiment(directory)
+            with inspection_session(args.inspect_mode or "worker"):
+                report = verify_experiment(directory)
         else:
             directory, report = generate_experiment(args.output_dir, args.repeats or 2)
     except KeyboardInterrupt:

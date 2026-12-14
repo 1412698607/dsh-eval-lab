@@ -116,6 +116,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Strategy drill verification failed' }
 
 复验使用[完整演习目录](evaluation-format.md#同名策略演习产物)，包括四份快照、缺证副本、五组报告、`exits.json` 和 `artifacts/`。保留目录的相对位置。`--verify` 使用当前仓库的策略字节、判分逻辑、录制检查器和报告模板，不重新运行策略或改写归档。脚本换行或摘要模板不同也可能导致复验失败。请保留生成时的源码和原始输出。
 
+演习在独立核对归档时默认复用一个录制检查进程。需要排查进程差异时运行 `npm.cmd run check:strategy-drill -- --verify $drill --inspect-mode single`。这项设置只影响[复验阶段](strategy-experiment.md#选择录制检查模式)，不合并四次采集或五次比较，也不改变比较命令的退出码。
+
 工作流的 `strategy-regression-drill` 作业只在核验成功后追加摘要并上传 `drill.json`、`summary.md`，产物名为 `synthetic-strategy-drill-<run_id>-<run_attempt>`，配置保留 7 天。原始录制只留在运行目录。下载包适合查看结果，不能代替完整目录复验。
 
 ## 直接核对已有策略矩阵

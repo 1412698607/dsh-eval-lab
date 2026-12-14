@@ -1,6 +1,8 @@
 """Version 1 case and evidence formats. No third-party dependencies."""
+import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
@@ -39,6 +41,71 @@ def parse_json(text):
 
 def load_json(path):
     return parse_json(Path(path).read_text(encoding="utf-8"))
+
+
+_INSPECT_CODES = {"complete": 0, "invalid": 1, "unverified": 2}
+
+
+def _inspect_outcome(item):
+    require(isinstance(item, dict) and isinstance(item.get("outcome"), str) and item["outcome"] in _INSPECT_CODES
+            and isinstance(item.get("reasons"), list) and all(isinstance(r, str) for r in item["reasons"]),
+            "Invalid inspect outcome or reasons")
+    return item["outcome"]
+
+
+def _complete_session(session):
+    identity = session.get("sessionId")
+    require(session.get("state") == "sealed" and not session["reasons"] and isinstance(identity, str) and identity,
+            "Incomplete inspect session")
+    # Node encodes lone UTF-16 surrogates as replacement characters before hashing.
+    encoded = re.sub(r"[\ud800-\udfff]", "\ufffd", identity).encode("utf-8")
+    require(session["traceFile"] == hashlib.sha256(encoded).hexdigest() + ".jsonl",
+            "Unexpected inspect session file")
+    require(all(type(session.get(k)) is int and 0 <= session[k] <= 9007199254740991
+                for k in ("writtenCount", "writtenBytes", "firstSeq", "lastSeq", "gapCount"))
+            and session["writtenCount"] > 0 and session["writtenBytes"] > 0
+            and session["firstSeq"] <= session["lastSeq"] and isinstance(session.get("gaps"), list)
+            and len(session["gaps"]) == min(100, session["gapCount"])
+            and isinstance(session.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", session["sha256"]),
+            "Invalid inspect session summary")
+
+
+def validate_inspection(report, run_dir):
+    """Check the Node inspector's response before using it as recording evidence."""
+    outcome = _inspect_outcome(report)
+    require(type(report.get("exitCode")) is int and report["exitCode"] == _INSPECT_CODES[outcome],
+            "inspect process/report disagree")
+    # Node path.resolve is lexical. Preserve the requested spelling of links and Windows short names.
+    require(report.get("runDir") == os.path.abspath(str(run_dir)), "Unexpected inspect directory")
+    sessions, manifest = report.get("sessions"), report.get("runManifest")
+    require(isinstance(sessions, list), "Missing inspect sessions")
+    coverage = _inspect_outcome(manifest)
+    # Invalid run metadata may itself contain a malformed version. Preserve that diagnostic.
+    require({"formatVersion", "state", "expectedSessionCount"} <= manifest.keys(), "Missing inspect manifest fields")
+    if outcome == "complete":
+        count = manifest["expectedSessionCount"]
+        legacy = (coverage == "unverified" and manifest["formatVersion"] is None and manifest["state"] is None
+                  and count is None and manifest["reasons"])
+        sealed = (coverage == "complete" and type(manifest["formatVersion"]) is int and manifest["formatVersion"] == 1
+                  and manifest["state"] == "sealed" and type(count) is int and count == len(sessions)
+                  and not manifest["reasons"])
+        require(not report["reasons"] and sessions and (legacy or sealed), "Incomplete inspect report")
+    traces, statuses = set(), set()
+    for session in sessions:
+        status = _inspect_outcome(session)
+        statuses.add(status)
+        trace = session.get("traceFile")
+        require(isinstance(trace, str) and re.fullmatch(r"[0-9a-f]{64}\.jsonl", trace) and trace not in traces,
+                "Invalid inspect session file")
+        traces.add(trace)
+        if outcome == "complete":
+            require(status == "complete", "Incomplete inspect session")
+            _complete_session(session)
+    if outcome == "invalid":
+        require(report["reasons"] or "invalid" in statuses, "Unexplained invalid inspection")
+    if outcome == "unverified":
+        require(coverage != "invalid" and "invalid" not in statuses
+                and (report["reasons"] or "unverified" in statuses), "Inconsistent unverified inspection")
 
 
 def fields(value, required, optional=()):

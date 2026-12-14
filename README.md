@@ -32,6 +32,8 @@ npm.cmd run demo:workflow -- --generate-only
 
 运行 `npm.cmd run check:strategy-ci` 可在本地复现[策略 CI 作业](docs/strategy-experiment.md#在-ci-中生成公开报告)的生成与核对流程。它固定运行两轮，重新检查原始证据，再将公开摘要、统计与校验清单写到独立的 `artifacts/`。用 `npm.cmd run check:strategy-ci -- --verify <输出根目录>` 可从完整实验只读重建这三份文件并比对。下载包仅含公开数据。
 
+`demo:strategy -- --verify`、`check:strategy-ci` 和 `check:strategy-drill` 在各自的[离线复验阶段](docs/strategy-experiment.md#选择录制检查模式)默认复用一个 Node.js 检查进程。每次请求仍重读录制。要和逐次启动的方式对照，可在命令参数中加 `--inspect-mode single`。单任务评测及独立 `inspect` 命令维持原行为。
+
 新评测的[结构化诊断](docs/evaluation-format.md#结构化原因与依赖诊断124)可在页面定位首个缺证步骤和后继阻断关系。漏步场景仍为六项通过、四项缺证；实际成功重试和最终读回可以单独查看，其前置条件未满足时不计为断言通过。旧结果可通过显式离线复验生成新诊断，原文件保留。
 
 运行 `npm.cmd run demo:regression` 可生成四份独立合成实验，验证无退化、明确退化和覆盖不足三种门禁结果。演示核对比较进程、双方来源和两轮样本，从明细复算退出码 `0 / 1 / 2`。三组都符合预期时演示退出 0。CI 仅在检查成功且五份文件与本次生成值一致时发布。真实基线门禁仍应直接传递比较命令的退出码。详见 [CI 回归门禁示例](docs/ci-regression.md)。

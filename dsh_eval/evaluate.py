@@ -1,30 +1,66 @@
 """Read stable recordings, then evaluate a single task's linked evidence."""
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 
-from .formats import load_json, parse_json, require, validate_case, validate_evidence, validate_file_map
+from .formats import load_json, parse_json, require, validate_case, validate_evidence, validate_file_map, validate_inspection
 from .metrics import empty_metrics, number, recording_metrics
 from .environment import snapshot_digest
 from .ticket_recovery import score_ticket_recovery, verify_ticket_history
 
 ROOT = Path(__file__).resolve().parents[1]
 KNOWN = {"user/message", "assistant/message", "tool/call", "tool/result", "turn/end"}
+_inspector = ContextVar("inspector", default=None)
+
+
+@contextmanager
+def inspection_session(mode="worker", *, timeout=30):
+    """Limit inspector reuse to one synchronous offline verification pass."""
+    require(mode in ("single", "worker"), "Expected single or worker inspection mode")
+    session = nullcontext()
+    if mode == "worker":
+        # The isolated grader and drill checkouts use only the single-run inspector.
+        try:
+            from .inspect_worker import InspectorWorker
+        except ImportError as error:
+            raise RuntimeError("Inspect worker unavailable") from error
+        session = InspectorWorker(timeout=timeout)
+    with session as worker:
+        token = _inspector.set(worker)
+        try:
+            yield worker
+        finally:
+            _inspector.reset(token)
+
+
+def _unverified(error):
+    return {"outcome": "unverified", "reasons": [f"Cannot inspect recording: {error}"]}
 
 
 def inspect_recording(run_dir):
-    try:
-        process = subprocess.run(["node", str(ROOT / "scripts" / "inspect.js"), "--run", str(run_dir)],
-                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
-        report = parse_json(process.stdout)
-        require(isinstance(report, dict) and report.get("outcome") in ("complete", "invalid", "unverified"), "Invalid inspect report")
-        require(process.returncode == report.get("exitCode") == {"complete": 0, "invalid": 1, "unverified": 2}[report["outcome"]],
-                "inspect process/report disagree")
-        require(isinstance(report.get("sessions"), list), "Missing inspect sessions")
-        return {"outcome": report["outcome"], "reasons": report.get("reasons", []), "inspection": report}
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        return {"outcome": "unverified", "reasons": [f"Cannot inspect recording: {error}"]}
+    worker = _inspector.get()
+    if worker is None:
+        try:
+            process = subprocess.run(["node", str(ROOT / "scripts" / "inspect.js"), "--run", str(run_dir)],
+                                     capture_output=True, text=True, encoding="utf-8", timeout=30)
+            report = parse_json(process.stdout)
+            validate_inspection(report, run_dir)
+            require(type(process.returncode) is int and process.returncode == report["exitCode"],
+                    "inspect process/report disagree")
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
+            return _unverified(error)
+    else:
+        from .inspect_worker import InspectWorkerError
+        try:
+            # The worker runs validate_inspection before accepting a response.
+            report = worker.inspect(run_dir)
+        except InspectWorkerError as error:
+            return _unverified(error)
+    return {"outcome": report["outcome"], "reasons": report["reasons"], "inspection": report}
 
 
 def text_of(message):
@@ -238,6 +274,31 @@ def assertion_outcome(rows):
     return "failed" if "failed" in outcomes else "passed"
 
 
+def _read_inspected_events(run_dir, session):
+    """Bind the bytes and sequence summary used for scoring to this inspection in one read."""
+    digest, size, events = hashlib.sha256(), 0, []
+    previous, gap_count, gaps = None, 0, []
+    with (run_dir / session["traceFile"]).open("rb") as stream:
+        for line in stream:
+            digest.update(line)
+            size += len(line)
+            event = parse_json(line.decode("utf-8"))["event"]
+            seq = event["seq"]
+            require(type(seq) is int and 0 <= seq <= 9007199254740991 and (previous is None or seq > previous),
+                    "Invalid recorded sequence")
+            if previous is not None and seq > previous + 1:
+                gap_count += 1
+                if len(gaps) < 100:
+                    gaps.append({"after": previous, "before": seq})
+            previous = seq
+            events.append(event)
+    require(events and digest.hexdigest() == session["sha256"] and size == session["writtenBytes"]
+            and len(events) == session["writtenCount"] and events[0]["seq"] == session["firstSeq"]
+            and previous == session["lastSeq"] and gap_count == session["gapCount"] and _same(gaps, session["gaps"]),
+            "Recording differs from inspection")
+    return events
+
+
 def evaluate(case_path, evidence_path):
     case_path, evidence_path = Path(case_path).resolve(), Path(evidence_path).resolve()
     case = validate_case(load_json(case_path))
@@ -275,15 +336,16 @@ def evaluate(case_path, evidence_path):
         return result
     try:
         manifest = load_json(run_dir / "run.json")
-        sessions = recording["inspection"]["sessions"]
-        require(manifest["runId"] == evidence["runId"] and len(sessions) == 1
+        inspection = recording["inspection"]
+        sessions = inspection["sessions"]
+        expected_format = 1 if inspection["runManifest"]["outcome"] == "unverified" else 2
+        require(manifest["formatVersion"] == expected_format
+                and manifest["runId"] == evidence["runId"] and len(sessions) == 1
                 and sessions[0].get("sessionId") == evidence["sessionId"], "Recording association mismatch; expected one session")
         if evidence["configuration"] is not None:
             require(manifest.get("pluginVersion") == evidence["configuration"]["pluginVersion"], "Recorded plugin version/configuration mismatch")
-        session = sessions[0]
-        with (run_dir / session["traceFile"]).open(encoding="utf-8") as stream:
-            events = [parse_json(line)["event"] for line in stream]
-    except (OSError, ValueError, KeyError, TypeError) as error:
+        events = _read_inspected_events(run_dir, sessions[0])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
         recording.update(outcome="unverified", reasons=[*recording["reasons"], str(error)])
         return result
     try:

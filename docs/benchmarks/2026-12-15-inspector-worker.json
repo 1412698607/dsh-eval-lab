@@ -1,0 +1,224 @@
+{
+  "inspectBenchmarkFormatVersion": 1,
+  "source": "synthetic",
+  "modelCalled": false,
+  "timezone": "Asia/Shanghai",
+  "unit": "seconds",
+  "clock": "time.perf_counter",
+  "command": "python -B -m dsh_eval.<module> --verify <archive> --inspect-mode <mode>",
+  "workloads": {
+    "strategy": {
+      "module": "strategy_ci",
+      "inspectionsPerRun": 60
+    },
+    "drill": {
+      "module": "strategy_drill",
+      "inspectionsPerRun": 26
+    }
+  },
+  "percentLowerFormula": "100 * (1 - medianWorker / medianSingle)",
+  "measurements": [
+    {
+      "record": 163,
+      "localDate": "2026-12-14",
+      "baseCommit": "3907b325b1ce0715acefaedca6a8d8b7b417ef56",
+      "checkoutSha256": {
+        "dsh_eval/evaluate.py": "0932a45bc0b92cc69d0efacc0d0a78f09345b69d2e2ed9072215198612b4d96c",
+        "dsh_eval/formats.py": "db7fe07e5cf69bf0d121dd2b71b7f53dfd44aaac63535341eabc8ff38ab8a2d1",
+        "dsh_eval/inspect_worker.py": "1a74feba875bff5fc34ce8ea259e692afe3203f3ae1b76c5f737abad746bf452",
+        "dsh_eval/strategy_ci.py": "d033a9351a7ab5460d653c1be638ebed62ca809fde93d24a7b4c998c6c6cc024",
+        "dsh_eval/strategy_drill.py": "ea23dca2acda8404ba484e6ab798b3b2b5c73df9d9e7e215449d83678cd5b86e",
+        "dsh_eval/strategy_experiment.py": "aeb678ee3d8b09f60265ac41637410b19fcd82eedb657d6aa446c8a57a9533ce",
+        "scripts/inspect-worker.js": "e63f7710ae2a93246cb86c2966835eff92be2b96673e4f45a4009aca5fca928e",
+        "src/inspect.js": "e535a3fde050a084f84787a54e512c8378baf32d170c9df6da669f55308395e1"
+      },
+      "python": "3.12.0",
+      "node": "v24.14.0",
+      "platform": "Windows",
+      "trials": 6,
+      "results": {
+        "strategy": {
+          "archiveFiles": 672,
+          "unchanged": true,
+          "reportsConsistent": true,
+          "pairs": [
+            {
+              "first": "single",
+              "single": 4.421423299999788,
+              "worker": 1.3246389000000818
+            },
+            {
+              "first": "worker",
+              "worker": 1.3236407999997937,
+              "single": 4.398695299999872
+            },
+            {
+              "first": "single",
+              "single": 4.430379200000061,
+              "worker": 1.3533597999999074
+            },
+            {
+              "first": "worker",
+              "worker": 1.4993100000001505,
+              "single": 4.436727999999675
+            },
+            {
+              "first": "single",
+              "single": 4.3449759999998605,
+              "worker": 1.3413546000001588
+            },
+            {
+              "first": "worker",
+              "worker": 1.345920599999772,
+              "single": 4.418816000000334
+            }
+          ],
+          "medianSingle": 4.420119650000061,
+          "medianWorker": 1.3436375999999655,
+          "percentLower": 69.6017821599027
+        },
+        "drill": {
+          "archiveFiles": 377,
+          "unchanged": true,
+          "reportsConsistent": true,
+          "pairs": [
+            {
+              "first": "single",
+              "single": 2.119796899999983,
+              "worker": 0.8146929999998065
+            },
+            {
+              "first": "worker",
+              "worker": 0.821194000000105,
+              "single": 2.0921619000000646
+            },
+            {
+              "first": "single",
+              "single": 2.0931903000000602,
+              "worker": 0.8234880999998495
+            },
+            {
+              "first": "worker",
+              "worker": 0.8220388000004277,
+              "single": 2.0655655999999
+            },
+            {
+              "first": "single",
+              "single": 2.1000466000000415,
+              "worker": 0.8041680000001179
+            },
+            {
+              "first": "worker",
+              "worker": 0.8104705000000649,
+              "single": 2.0974785000003067
+            }
+          ],
+          "medianSingle": 2.0953344000001835,
+          "medianWorker": 0.8179434999999557,
+          "percentLower": 60.96358175573865
+        }
+      }
+    },
+    {
+      "record": 164,
+      "localDate": "2026-12-15",
+      "baseCommit": "e6ffa365329002baacd529edca087fcb70bc8d77",
+      "checkoutSha256": {
+        "dsh_eval/evaluate.py": "1d3e9227f305d0c1859ac32f62c376897f933c35f1c360811362471919a49e76",
+        "dsh_eval/formats.py": "fb5595abf414ddae15ed601cfa8da9f034f8a179107dd8a5124bd428c43f11ef",
+        "dsh_eval/inspect_worker.py": "6ef38546d5b915d73af00864fffa78f8fdadc18ffbd3fc7b817f3cb1699a5cc3",
+        "dsh_eval/strategy_ci.py": "d033a9351a7ab5460d653c1be638ebed62ca809fde93d24a7b4c998c6c6cc024",
+        "dsh_eval/strategy_drill.py": "ea23dca2acda8404ba484e6ab798b3b2b5c73df9d9e7e215449d83678cd5b86e",
+        "dsh_eval/strategy_experiment.py": "aeb678ee3d8b09f60265ac41637410b19fcd82eedb657d6aa446c8a57a9533ce",
+        "scripts/inspect-worker.js": "a48580876286cf9adfe1aa0aa0dbfc89675d2da37fb707a1d78517011ef2a2ce",
+        "src/inspect.js": "e535a3fde050a084f84787a54e512c8378baf32d170c9df6da669f55308395e1"
+      },
+      "python": "3.12.0",
+      "node": "v24.14.0",
+      "platform": "Windows",
+      "trials": 6,
+      "results": {
+        "strategy": {
+          "archiveFiles": 672,
+          "unchanged": true,
+          "reportsConsistent": true,
+          "pairs": [
+            {
+              "first": "single",
+              "single": 4.9018369000004895,
+              "worker": 1.3823809000023175
+            },
+            {
+              "first": "worker",
+              "worker": 1.3056084000018018,
+              "single": 4.819692900000518
+            },
+            {
+              "first": "single",
+              "single": 4.906704100001662,
+              "worker": 1.3537434000027133
+            },
+            {
+              "first": "worker",
+              "worker": 1.4154616999985592,
+              "single": 4.681102400001691
+            },
+            {
+              "first": "single",
+              "single": 4.610424899998179,
+              "worker": 1.5153045999977621
+            },
+            {
+              "first": "worker",
+              "worker": 1.4244889000001422,
+              "single": 4.840194899999915
+            }
+          ],
+          "medianSingle": 4.829943900000217,
+          "medianWorker": 1.3989213000004384,
+          "percentLower": 71.03648967847482
+        },
+        "drill": {
+          "archiveFiles": 377,
+          "unchanged": true,
+          "reportsConsistent": true,
+          "pairs": [
+            {
+              "first": "single",
+              "single": 2.323325899997144,
+              "worker": 0.9967805000014778
+            },
+            {
+              "first": "worker",
+              "worker": 0.9511962999968091,
+              "single": 2.362770800002181
+            },
+            {
+              "first": "single",
+              "single": 2.2453189000007114,
+              "worker": 0.8766345000003639
+            },
+            {
+              "first": "worker",
+              "worker": 0.8426600000020699,
+              "single": 2.2391449000024295
+            },
+            {
+              "first": "single",
+              "single": 2.350621100002172,
+              "worker": 0.8499588000013318
+            },
+            {
+              "first": "worker",
+              "worker": 0.8538896000027307,
+              "single": 2.293795300000056
+            }
+          ],
+          "medianSingle": 2.3085605999986,
+          "medianWorker": 0.8652620500015473,
+          "percentLower": 62.519413612011235
+        }
+      }
+    }
+  ]
+}

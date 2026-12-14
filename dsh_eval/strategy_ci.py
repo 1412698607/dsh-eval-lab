@@ -12,6 +12,7 @@ from uuid import uuid4
 from . import strategy_experiment as experiment
 from .candidate import _publish, _stage
 from .environment import snapshot_digest
+from .evaluate import inspection_session
 from .formats import parse_json, require
 from .runner import ROOT
 from .strategy_public import public_files
@@ -90,6 +91,8 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--output-dir", help="Create this new root for the experiment and public artifacts.")
     mode.add_argument("--verify", help="Recheck an existing output root without executing policies or writing files.")
+    parser.add_argument("--inspect-mode", choices=("single", "worker"), default="worker",
+                        help="Node inspector mode for the offline recheck only (default worker).")
     parser.add_argument("--github-output", action="store_true",
                         help="Append the verified manifest digest to GITHUB_OUTPUT after generation.")
     try:
@@ -121,7 +124,8 @@ def main(argv=None):
             generated_digest = snapshot_digest(generated)
 
         phase = "source verification failed, check the plan, task evidence and report"
-        plan, report = _recheck(source, generated_digest)
+        with inspection_session(args.inspect_mode):
+            plan, report = _recheck(source, generated_digest)
         phase = "public report failed, check the synthetic matrix and manifest"
         counts = Counter(row["outcome"] for row in report["observations"])
         files = public_files(plan, report)

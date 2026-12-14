@@ -92,7 +92,30 @@ Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $ci 'artifacts/summary.m
 
 发布步骤先用生成步骤传来的值核对清单，再核对清单中两份载荷的字节数和 SHA-256。缺少步骤输出、文件丢失、文件内容与生成时不符都会阻止追加摘要。如果把报告和清单同时替换，新清单也无法匹配生成时的摘要。只有检查和摘要写入成功后才上传三个指定文件，产物名为 `synthetic-strategy-reliability-<run_id>-<run_attempt>`，配置保留 7 天。它与[原比较门禁的五文件产物](ci-regression.md)分开。作业成功表示预期结果得到验证，其中包括故意设置的反例和预算中断。
 
-### 拿到公开包后怎样核查
+## 选择录制检查模式
+
+同一归档中的每个任务都需要独立检查录制。默认的 `worker` 模式在一次复验中按需启动一个 Node.js 进程，按顺序逐次调用原有 `inspectRun`。每次仍从磁盘读取文件，不缓存上一次的报告。复验结束后关闭进程。用 `single` 可让每个请求单独运行 `scripts/inspect.js`。
+
+以下命令复用上节的完整目录。两种模式均可反复执行，不需要模型或凭据。
+
+```powershell
+npm.cmd run check:strategy-ci -- --verify $ci --inspect-mode single
+if ($LASTEXITCODE -ne 0) { throw 'Per-recording inspection failed' }
+npm.cmd run check:strategy-ci -- --verify $ci --inspect-mode worker
+if ($LASTEXITCODE -ne 0) { throw 'Worker comparison failed' }
+```
+
+| 入口 | 模式生效的范围 |
+| --- | --- |
+| `demo:strategy` | 仅 `--verify <实验目录>`，生成新实验时不能指定模式 |
+| `check:strategy-ci` | 生成后的独立重评，或 `--verify <完整输出根目录>` |
+| `check:strategy-drill` | 四轮采集、五次比较之后的独立核对，或 `--verify <完整演习目录>` |
+
+采集、独立比较进程和单任务运行仍按原方式工作。合法的 `invalid`、`unverified` 录制结论和检查进程故障分开处理。进程超时或响应不匹配时，当前检查记为未核实，不自动重试。严格复验会因材料未核实而失败，已生成的材料仍可供排查。请先保留原目录，再用 `single` 对照核对。详见[接口与边界](evaluation-format.md#录制检查进程接口)及[对照记录](changes/2026-12-14-163-inspector-worker.md)。
+
+两种模式都核对实际读取的轨迹与检查报告。遇到不一致时，先确认使用的是同一份稳定归档、相同版本的源码和检查器。两轮交替测量的原始秒数见[公开对照数据](benchmarks/2026-12-15-inspector-worker.json)，测量口径和复验范围见[联合复查记录](changes/2026-12-15-164-inspector-worker-review.md)。
+
+## 拿到公开包后怎样核查
 
 解压后先看 `summary.md`。要复算一对结果，可从 `strategy.json` 的 `pairs` 中取出 `baselineSampleId` 和 `candidateSampleId`，在 `observations` 找到两行，确认故障、额度、轮次及 `caseSha256` 相同，再核对判定和接纳次数。若任一方不可评，该对计入 `incomparable`。各分层指标保留分子和分母。
 
