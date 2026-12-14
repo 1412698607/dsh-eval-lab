@@ -30,7 +30,7 @@ npm.cmd run demo:regression -- --output-dir runs/ci-regression-demo
 
 ## CI摘要与产物
 
-本节说明 `deterministic` 作业的五文件门禁产物。并行的 `strategy-reliability` 作业使用单独的[策略三文件产物](strategy-experiment.md#在-ci-中生成公开报告)，两者的发布条件和清单各自独立。
+本节说明 `deterministic` 作业的五文件门禁产物。`strategy-reliability` 作业生成[策略三文件产物](strategy-experiment.md#在-ci-中生成公开报告)，`strategy-regression-drill` 作业生成[同名策略演习的两文件产物](strategy-regression.md#同名策略退化演习)。各作业的发布条件与文件清单独立。
 
 [确定性工作流](../.github/workflows/deterministic.yml)在原检查后运行演示，把summary.md发布到作业摘要，并上传明确列出的五份文件：
 

@@ -1,6 +1,6 @@
 """Verify one frozen synthetic policy sample and read its freshly scored observations."""
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import UUID
 
 from .archive_paths import _is_link
@@ -19,6 +19,20 @@ def _file(root, name):
     path = _dependency(root, name)
     require(path.is_file() and path.stat().st_nlink == 1, "Expected an unlinked strategy input file")
     return path
+
+
+def _association(evaluation, row):
+    # Moved captures keep the original absolute references. Compare them as text only.
+    association = evaluation["association"]
+    path = PurePosixPath(association["evidencePath"].replace("\\", "/"))
+    base = path.parent
+    expected = {"evidencePath": base / "evidence.json", "casePath": base / "case.json",
+                "runtimeReport": base / "runtime.json", "runDir": base / "traces" / row["runId"]}
+    require(base.parts[-2:] == ("tasks", row["caseRunId"]) and ".." not in base.parts
+            and evaluation["recording"]["inspection"]["runDir"] == association["runDir"]
+            and set(association) == {"runId", "sessionId", *expected}
+            and all(association[key].replace("\\", "/") == value.as_posix() for key, value in expected.items())
+            and all(association[key] == row[key] for key in ("runId", "sessionId")), "Evaluation link mismatch")
 
 
 def _capture(root, sample, case):

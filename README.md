@@ -26,6 +26,8 @@ npm.cmd run demo:workflow -- --generate-only
 
 运行 `npm.cmd run demo:strategy-regression` 查看[策略版本回归与首次行为分歧](docs/strategy-regression.md)。从 `regression/summary.md` 可定位两份策略在第二次工具调用上的差异。用 `npm.cmd run strategy:regression -- capture` 分别采集版本，使用 `compare` 离线核对，或直接选取既有策略矩阵中的两组任务。门禁退出 0、1、2 分别表示可比且无退化、确认退化、覆盖不足或检查失败。
 
+运行 `npm.cmd run check:strategy-drill`，在临时副本中改变同名策略，验证门禁能否拦住盲重试、放行等价查询，并在缺证时保留已确认的退化。[同名策略退化演习](docs/strategy-regression.md#同名策略退化演习)只用合成任务。五组比较的预期退出码为 `0 / 1 / 0 / 2 / 0`，进程正常完成、双方证据与各组预期都核对通过后，演习退出 0。使用 `-- --verify <完整演习目录>` 只读复验。验收实际候选时请直接传递 `compare` 的退出码。
+
 运行 `npm.cmd run demo:strategy-browser`，按终端输出的完整本机地址打开[双轨迹对照](docs/strategy-regression.md#双轨迹对照)。默认定位到提交后超时的退化样本。两侧工单数、调用次数和回答都相同，第二次操作却不同。可展开相同事件，点击两侧序号核对原录制。已有完整演示目录时加 `-- --existing <目录>`，无需重新生成。
 
 运行 `npm.cmd run check:strategy-ci` 可在本地复现[策略 CI 作业](docs/strategy-experiment.md#在-ci-中生成公开报告)的生成与核对流程。它固定运行两轮，重新检查原始证据，再将公开摘要、统计与校验清单写到独立的 `artifacts/`。用 `npm.cmd run check:strategy-ci -- --verify <输出根目录>` 可从完整实验只读重建这三份文件并比对。下载包仅含公开数据。

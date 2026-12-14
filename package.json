@@ -33,6 +33,7 @@
     "check:delivery": "python -m dsh_eval.delivery_check",
     "check:grader-mutations": "python -m dsh_eval.grader_mutation",
     "check:strategy-ci": "python -m dsh_eval.strategy_ci",
+    "check:strategy-drill": "python -m dsh_eval.strategy_drill",
     "smoke:host": "node scripts/smoke-host.js",
     "check:output": "node scripts/check-output.js",
     "check:model-providers": "node scripts/check-model-providers.js",

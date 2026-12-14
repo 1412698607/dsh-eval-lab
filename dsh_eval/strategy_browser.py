@@ -14,7 +14,7 @@ from .environment import snapshot_digest
 from .formats import require, validate_case, validate_evidence
 from .runner import classify_execution
 from .strategy_divergence import first_divergence
-from .strategy_evidence import _single_text
+from .strategy_evidence import _association, _single_text
 from .strategy_regression import _CHANGES, _pair
 from .strategy_report import BUDGETS, FAULTS, POLICIES, _sha256
 from .strategy_versions import _version_id
@@ -202,20 +202,6 @@ def _steps(raw, case, row, stopped):
         steps.append({"seq": len(events) - 2, "type": "assistant/message", "text": _single_text(events[-2]["message"])})
     steps.append({"seq": len(events) - 1, "type": "turn/end", "reason": events[-1]["reason"]})
     return steps
-
-
-def _association(evaluation, row):
-    # Moved captures keep the original absolute references. Compare them as text only.
-    association = evaluation["association"]
-    path = PurePosixPath(association["evidencePath"].replace("\\", "/"))
-    base = path.parent
-    expected = {"evidencePath": base / "evidence.json", "casePath": base / "case.json",
-                "runtimeReport": base / "runtime.json", "runDir": base / "traces" / row["runId"]}
-    require(base.parts[-2:] == ("tasks", row["caseRunId"]) and ".." not in base.parts
-            and evaluation["recording"]["inspection"]["runDir"] == association["runDir"]
-            and set(association) == {"runId", "sessionId", *expected}
-            and all(association[key].replace("\\", "/") == value.as_posix() for key, value in expected.items())
-            and all(association[key] == row[key] for key in ("runId", "sessionId")), "Evaluation link mismatch")
 
 
 def _recording(read, evaluation, case, row, stopped, trace):

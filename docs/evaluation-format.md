@@ -1,6 +1,6 @@
 # 用例、证据与评测结果格式
 
-更新于 2026 年 12 月 13 日，Asia/Shanghai。M3.1 已实现 Python 标准库离线评测。M3.2 新增真实单用例运行及版本 2 证据 / 结果，M3.3 增加兼容版本 1 的版本 2 状态化用例。M6.2 修复增加可选 recorder 配置，M6.3 审查修复增加工具结果的可选 after / textEquals 约束。082 新增 tool_forbidden / tool_call_count，两个用例版本均可使用。147 新增版本 2 工单恢复断言。插件仍为 `0.1.2`，格式编号及既有录制格式不变。在仓库根目录运行，实测 Python 3.12.0 / Node.js v24.14.0。
+更新于 2026 年 12 月 14 日，Asia/Shanghai。M3.1 已实现 Python 标准库离线评测。M3.2 新增真实单用例运行及版本 2 证据 / 结果，M3.3 增加兼容版本 1 的版本 2 状态化用例。M6.2 修复增加可选 recorder 配置，M6.3 审查修复增加工具结果的可选 after / textEquals 约束。082 新增 tool_forbidden / tool_call_count，两个用例版本均可使用。147 新增版本 2 工单恢复断言。插件仍为 `0.1.2`，格式编号及既有录制格式不变。在仓库根目录运行，实测 Python 3.12.0 / Node.js v24.14.0。
 
 ## 运行入口
 
@@ -83,6 +83,22 @@ demo 输出两组明确的 casePath / evidencePath，第二组为 missing-file�
 每个 `pairs` 条目含 `fault`、`maxToolCalls`、`repeat`、`caseSha256`、两侧样本、`change`、`gaps` 和 `firstDivergence`。在有效配对中，`regressed`、`improved`、`bothPassed`、`bothFailed` 只依赖任务总判定。有缺口时为 `incomparable`。有证据的行为差异另计入 `counts.diverged`。不可比与已确认退化可以同时存在，退出 2 时仍应检查 `hasRegressions`。
 
 首次差异用 `step` 和 `toolIndex` 分别表示从 1 开始的行为事件位置及工具调用次序，工具调用和返回分别占一步。两侧的 `seq` 保留原录制序号，工具事件还包含 `callSeq`、`resultSeq`。类别有 `tool_name`、`tool_arguments`、`tool_result`、`answer`、`termination`、`event_type`、`length`。JSON 参数和可解析为 JSON 的成功载荷按结构及类型比较，错误和回答按原文比较。首次差异为 null 时，须结合 `gaps` 区分无差异和缺少可核实的对照。
+
+## 同名策略演习产物
+
+[退化演习](strategy-regression.md#同名策略退化演习)沿用单策略快照和版本回归报告。成功生成的本地目录有以下内容。
+
+| 位置 | 核对范围 |
+| --- | --- |
+| `baseline/`、`broken/`、`equivalent/`、`restored/` | 每份快照六个任务，策略名相同。四个实验和 24 个任务的执行身份分别独立。原版与还原版的脚本逐字节相同 |
+| `incomplete/` | 复制 `broken/` 时只省略 `before_commit`、额度 3 的任务目录。计划和清单保留该任务，复验也核对其余材料 |
+| `comparisons/<场景>/`、`exits.json` | 每组保存 `report.json` 和 `summary.md`。根目录的 `exits.json` 以场景名为键，值为实际比较进程的整数退出码。执行器中途失败时可能没有该文件 |
+| `artifacts/drill.json` | `strategyDrillFormatVersion=1`，`source=synthetic`，`modelCalled=false`。含策略名、数字额度 3、三种脚本的 `scriptSha256` 和 `scenarios`。每组含预期与实际退出码、判定、`hasRegressions` 和计数。退化组另含 `afterCommit` 两侧调用位置与终态，缺证组另含 `gap` |
+| `artifacts/summary.md` | 五组比较、提交后超时的分歧和缺证说明。没有原始工具载荷或本地入口 |
+
+只有 `artifacts/` 内两个文件用于发布。生成步骤把文件名映射到各自原始字节的 SHA-256 小写十六进制值，再对该映射计算 `snapshot_digest`，输出为 `bundle_sha256`。复算时使用 Python 的 `json.dumps(mapping, sort_keys=True, ensure_ascii=False, allow_nan=False)` 默认分隔符，保留逗号和冒号后的空格。对 UTF-8 编码的结果计算 SHA-256，不追加换行。
+
+摘要步骤按相同方法重新计算，核对目录成员及本次生成值后才追加已读的 Markdown 字节。步骤输出和步骤摘要文件必须位于演习目录外，不能用链接指向其他文件。追加前会补齐上条记录缺失的换行。写入步骤输出失败可能留下完整的本地产物，但不会进入后续上传。步骤间的 `bundle_sha256` 与 GitHub 记录的整个 ZIP 的 SHA-256 分别校验。完整证据复验仍需保留演习目录。
 
 ## 策略 CI 公开产物
 
