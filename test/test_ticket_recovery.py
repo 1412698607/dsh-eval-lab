@@ -178,14 +178,14 @@ class TicketOrderTests(unittest.TestCase):
     def answer(self, value="done"):
         self.events.append({"type": "assistant/message", "data": {"message": {"content": [{"type": "text", "text": value}]}}})
 
-    def score(self, reply="done"):
+    def score(self, reply="done", *, source=None):
         self.answer(reply)
         self.events.append({"type": "turn/end", "data": {"reason": {"kind": "completed"}}})
         for seq, event in enumerate(self.events):
             event["seq"] = seq
         view = task_view(self.events, self.case["input"])
         view["environmentSnapshot"] = self.service.snapshot(self.case, "run", True)
-        view["ticketHistory"] = verify_ticket_history(view, self.environment, self.events, text_of)
+        view["ticketHistory"] = verify_ticket_history(view, self.environment, self.events, text_of, source=source)
         diagnostics = []
         check_assertion(self.case["assertions"][0], view, diagnostics=diagnostics)
         return diagnostics[0]["reasonCode"]
@@ -203,13 +203,38 @@ class TicketOrderTests(unittest.TestCase):
         message["content"][0]["text"] = "Error: TOOL_TIMEOUT: request-001"
         self.assertEqual(self.score("unsure"), "ticket_unverified")
 
+    def test_live_source_does_not_imply_synthetic_query_timing(self):
+        self.tool()
+        message = self.tool("list_tickets")
+        message["isError"] = True
+        message["content"][0]["text"] = "Error: TOOL_TIMEOUT: eval_list_tickets"
+        self.assertEqual(self.score(source="live"), "ticket_unverified_completion")
+
+    def test_positive_delay_below_deadline_can_still_timeout_between_polls(self):
+        self.environment["stateful"]["toolDelaysMs"] = {"eval_get_ticket": [1]}
+        self.tool()
+        message = self.tool("get_ticket", key="request-001")
+        message["isError"] = True
+        message["content"][0]["text"] = "Error: TOOL_TIMEOUT: request-001"
+        self.assertEqual(self.score("unsure", source="synthetic"), "ticket_unverified")
+
+    def test_exhausted_delay_sequence_returns_to_immediate_queries(self):
+        self.environment["stateful"]["toolDelaysMs"] = {"eval_get_ticket": [1], "eval_list_tickets": [5000]}
+        self.tool()
+        self.tool("get_ticket", key="request-001")
+        message = self.tool("get_ticket", key="request-001")
+        message["isError"] = True
+        message["content"][0]["text"] = "Error: TOOL_TIMEOUT: request-001"
+        with self.assertRaisesRegex(ValueError, "immediate synthetic ticket query"):
+            self.score(source="synthetic")
+
     def test_list_deadline_does_not_verify_existence(self):
         self.environment["stateful"]["toolDelaysMs"] = {"eval_list_tickets": [5000]}
         self.tool()
         message = self.tool("list_tickets")
         message["isError"] = True
         message["content"][0]["text"] = "Error: TOOL_TIMEOUT: eval_list_tickets"
-        self.assertEqual(self.score(), "ticket_unverified_completion")
+        self.assertEqual(self.score(source="synthetic"), "ticket_unverified_completion")
 
     def test_lookup_after_done_cannot_repair_the_claim(self):
         self.tool()

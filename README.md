@@ -34,7 +34,7 @@ npm.cmd run demo:workflow -- --generate-only
 
 新评测的[结构化诊断](docs/evaluation-format.md#结构化原因与依赖诊断124)可在页面定位首个缺证步骤和后继阻断关系。漏步场景仍为六项通过、四项缺证；实际成功重试和最终读回可以单独查看，其前置条件未满足时不计为断言通过。旧结果可通过显式离线复验生成新诊断，原文件保留。
 
-运行 `npm.cmd run demo:regression` 可生成独立合成实验，使用真实比较CLI验证无退化、明确退化和覆盖不足的0 / 1 / 2退出码。仓库CI已配置为发布这些场景的摘要及五份合成比较产物；演示返回0表示预设场景验证成功，真实基线门禁仍应传递比较命令的失败退出码。用法及产物范围见[CI回归门禁示例](docs/ci-regression.md)。
+运行 `npm.cmd run demo:regression` 可生成四份独立合成实验，验证无退化、明确退化和覆盖不足三种门禁结果。演示核对比较进程、双方来源和两轮样本，从明细复算退出码 `0 / 1 / 2`。三组都符合预期时演示退出 0。CI 仅在检查成功且五份文件与本次生成值一致时发布。真实基线门禁仍应直接传递比较命令的退出码。详见 [CI 回归门禁示例](docs/ci-regression.md)。
 
 运行 `npm.cmd run check:delivery`，检查固定合成流程、门禁、归档搬迁、包外重评及只读HTTP访问。B/C和[139复查修正](docs/changes/2026-11-11-139-baseline-delivery-review.md)已提交为42bc019，该版本345份公开源码的仓库外导出验收通过；最新CI与上传范围见[交付验收140](docs/changes/2026-11-11-140-baseline-delivery-acceptance.md)。138的旧已提交基线和修复前候选各保留原证据，命令不自行认证源码版本，摘要网页渲染仍未验证。用法与准确证据范围见[交付检查](docs/delivery-check.md)。
 

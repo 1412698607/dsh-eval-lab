@@ -360,7 +360,8 @@ def evaluate(case_path, evidence_path):
                                     and header.get("model") == evidence["configuration"]["model"] for header in headers),
                     "Actual request routes do not match the evidence configuration")
         if "ticketService" in case["environment"].get("stateful", {}):
-            view["ticketHistory"] = verify_ticket_history(view, case["environment"], events, text_of)
+            view["ticketHistory"] = verify_ticket_history(view, case["environment"], events, text_of,
+                                                          source=evidence["source"])
         diagnostics["results"] = []
         rows[:] = check_assertions(case["assertions"], view, diagnostics=diagnostics["results"])
         assertions["outcome"] = assertion_outcome(rows)

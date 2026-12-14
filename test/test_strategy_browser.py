@@ -117,6 +117,37 @@ class StrategyBrowserTests(unittest.TestCase):
             self.assertIsNotNone(evidence[-1]["baseline"])
             self.assertFalse(evidence[-1]["consistent"])
 
+    def test_resealed_immediate_query_timeout_disables_only_the_affected_side(self):
+        manifest = self.root / "left/manifest.json"
+        for index in (2, 5):  # budget stop and completed task
+            with self.subTest(index=index):
+                row = self.report["pairs"][index]["baseline"]
+                trace = (self.path.parent / row["tracePath"]).resolve()
+                status = trace.with_suffix(".status.json")
+                evaluation = trace.parents[2] / "evaluation.json"
+                lines = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+                reply = lines[5]["event"]["data"]["message"]
+                reply["isError"] = True
+                reply["content"][0]["text"] = "Error: TOOL_TIMEOUT: request-001"
+                raw = "".join(json.dumps(line) + "\n" for line in lines).encode()
+                trace.write_bytes(raw)
+                seal = {"sha256": hashlib.sha256(raw).hexdigest(), "writtenBytes": len(raw)}
+                status.write_text(json.dumps({**load_json(status), **seal}), encoding="utf-8")
+                saved = load_json(evaluation)
+                saved["recording"]["inspection"]["sessions"][0].update(seal)
+                evaluation.write_text(json.dumps(saved), encoding="utf-8")
+                data = load_json(manifest)
+                task = next(item for item in data["tasks"] if item["caseRunId"] == row["caseRunId"])
+                for path in (trace, status, evaluation):
+                    task["files"][path.relative_to(evaluation.parent).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+                manifest.write_text(json.dumps(data), encoding="utf-8")
+                rows = self.read()
+                shutil.copytree(self.original / "left", self.root / "left", dirs_exist_ok=True)
+                self.assertIsNone(rows[index]["baseline"])
+                self.assertIsNotNone(rows[index]["candidate"])
+                self.assertFalse(rows[index]["consistent"])
+                self.assertTrue(rows[5 if index == 2 else 2]["consistent"])
+
     def test_ordinary_ticket_evaluation_keeps_local_relative_links(self):
         row = self.report["pairs"][-1]["candidate"]
         path = (self.path.parent / row["evaluationPath"]).resolve()

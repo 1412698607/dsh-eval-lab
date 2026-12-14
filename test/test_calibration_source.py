@@ -91,6 +91,30 @@ class CalibrationSourceTests(unittest.TestCase):
         self.assertEqual(fresh["outcome"], "failed")
         self.assertEqual(load_json(self.saved), old)
 
+    def test_historical_frozen_case_and_nested_runtime_survive_relocation(self):
+        self.evidence["runtimeReport"] = "reports/process.json"
+        _write(self.path, self.evidence)
+        (self.task / "reports").mkdir()
+        self.runtime.rename(self.task / "reports/process.json")
+        old = load_json(self.saved)
+        links = old["association"]
+        links["casePath"] = "/former/inputs/frozen.case.json"
+        links["evidencePath"] = "/former/record/evidence.json"
+        links["runDir"] = "/former/record/traces/" + links["runId"]
+        links["runtimeReport"] = "/former/record/reports/process.json"
+        old["recording"]["inspection"]["runDir"] = links["runDir"]
+        _write(self.saved, old)
+        _, _, saved, fresh = source.read_sample(self.path)
+        self.assertEqual(saved, old)
+        self.assertEqual(fresh["association"]["runtimeReport"], str(self.task / "reports/process.json"))
+        for key in ("evidencePath", "runtimeReport", "runDir"):
+            with self.subTest(key=key):
+                links[key] = links[key].replace("/record/", "/other/")
+                _write(self.saved, old)
+                with self.assertRaisesRegex(ValueError, "saved evaluation association"):
+                    source.read_sample(self.path)
+                links[key] = links[key].replace("/other/", "/record/")
+
     def test_reject_missing_forged_or_contradictory_evaluation(self):
         for location, key, value in (((), "outcome", "passed"), (("assertions",), "outcome", "passed"),
                                      (("assertions", "results", 0), "outcome", "passed"),

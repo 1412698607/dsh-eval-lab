@@ -1,6 +1,8 @@
 """Exercise the offline drill checks on a single real set of synthetic captures."""
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -110,19 +112,43 @@ class StrategyDrillReportTests(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaisesRegex(ValueError, "source|pair"):
                     drill.checked_files(self.root, self.exits)
 
+    def redirect_evaluation(self, archive, fault, budget):
+        plan = load_json(archive / "plan.json")
+        bad, = (row["caseRunId"] for row in plan["samples"]
+                if row["fault"] == fault and row["maxToolCalls"] == budget)
+        manifest = load_json(archive / "manifest.json")
+        other = next(row["caseRunId"] for row in manifest["tasks"] if row["caseRunId"] != bad)
+        sample, = (row for row in manifest["tasks"] if row["caseRunId"] == bad)
+        path = archive / "tasks" / bad / "evaluation.json"
+        evaluation = load_json(path)
+        evaluation["association"]["evidencePath"] = str(archive / "tasks" / other / "evidence.json")
+        path.write_bytes(drill.experiment._json(evaluation))
+        sample["files"]["evaluation.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        (archive / "manifest.json").write_bytes(drill.experiment._json(manifest))
+
     def test_rejects_redirected_evaluation_even_with_an_updated_manifest(self):
         moved = shutil.copytree(self.root, self.root.parent / "assoc")
-        archive = moved / "baseline"
-        manifest = load_json(archive / "manifest.json")
-        first, other = manifest["tasks"][:2]
-        path = archive / "tasks" / first["caseRunId"] / "evaluation.json"
-        evaluation = load_json(path)
-        evaluation["association"]["evidencePath"] = str(archive / "tasks" / other["caseRunId"] / "evidence.json")
-        path.write_bytes(drill.experiment._json(evaluation))
-        first["files"]["evaluation.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
-        (archive / "manifest.json").write_bytes(drill.experiment._json(manifest))
-        with self.assertRaisesRegex(ValueError, "Evaluation link mismatch"):
+        self.redirect_evaluation(moved / "baseline", "none", 2)
+        with self.assertRaisesRegex(ValueError, "Unexpected drill observation for ticket-reconcile at none, budget 2"):
             drill.checked_files(moved, self.exits)
+
+    def test_resealed_redirect_in_a_passing_comparison_is_rejected_by_the_gate_and_drill(self):
+        moved = shutil.copytree(self.root, self.root.parent / "redirect")
+        archive = moved / "equivalent"
+        original = load_json(moved / "comparisons/equivalent/report.json")
+        self.redirect_evaluation(archive, "before_commit", 3)
+        before = _contents(moved)
+        output = moved.parent / "recompare"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = drill.gate.main(["compare", "--baseline", str(moved / "baseline"), "--candidate", str(archive),
+                                    "--output-dir", str(output)])
+        report = load_json(output / "report.json")
+        self.assertEqual((original["exitCode"], code, report["exitCode"]), (0, 2, 2))
+        self.assertEqual(report["counts"]["comparable"], 2)
+        self.assertEqual([row["gaps"] for row in report["pairs"]], [[], ["candidate_invalid_evidence"], []])
+        with self.assertRaisesRegex(ValueError, "Unexpected drill observation for ticket-reconcile-list at before_commit, budget 3"):
+            drill.checked_files(moved, self.exits)
+        self.assertEqual(_contents(moved), before)
 
     def test_rechecks_policy_bytes_after_verification(self):
         policy = self.root.parent / "policy.js"

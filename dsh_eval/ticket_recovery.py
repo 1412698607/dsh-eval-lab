@@ -37,7 +37,7 @@ def _verify_create(receipt, args, tickets, fault):
     return error, ticket
 
 
-def verify_ticket_history(view, environment, events, text_of):
+def verify_ticket_history(view, environment, events, text_of, *, source=None):
     snapshot = view.get("environmentSnapshot")
     require(snapshot is not None and snapshot["files"] == environment["files"], "Missing or inconsistent ticket snapshot")
     state = snapshot.get("ticketState")
@@ -86,7 +86,12 @@ def verify_ticket_history(view, environment, events, text_of):
         # still requires execution, unlike a query that timed out in the queue.
         delay = next(delays[tool], 0) if tool in delays else 0
         timeout = budget.get("toolTimeoutsMs", {}).get(tool, budget.get("toolTimeoutMs", 5000))
-        require(delay < timeout or (tool != "eval_create_ticket" and error == "TOOL_TIMEOUT"),
+        query_timeout = tool != "eval_create_ticket" and error == "TOOL_TIMEOUT"
+        # Synthetic submit() polls at admission. Only a positive delay can
+        # defer a query to a later poll, which may miss even a longer deadline.
+        if source == "synthetic" and query_timeout:
+            require(delay > 0, "Unexpected timeout for an immediate synthetic ticket query")
+        require(delay < timeout or query_timeout,
                 f"Ticket operation conflicts with its configured deadline at seq {call['seq']}")
         require(message["isError"] is (error is not None)
                 and (text == f"Error: {error}: {key or tool}" if error else parse_json(text) == expected),

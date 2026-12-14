@@ -97,6 +97,37 @@ class StrategyEvidenceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inspect_sample(directory, sample, case)
 
+    def test_stopped_task_keeps_its_own_original_directory_and_runtime_links(self):
+        directory, sample, case = self.copy_sample("lookup")
+        path = directory / "evaluation.json"
+        saved = load_json(path)
+        association = saved["association"]
+        # The old machine need not exist. Both saved path spellings are portable.
+        for prefix in ("/missing/tasks", r"Z:\missing\tasks"):
+            for key, name in (("casePath", "case.json"), ("evidencePath", "evidence.json"),
+                              ("runtimeReport", "runtime.json"), ("runDir", f"traces/{association['runId']}")):
+                association[key] = f"{prefix}/{sample['caseRunId']}/{name}"
+            saved["recording"]["inspection"]["runDir"] = association["runDir"]
+            _replace(path, saved)
+            self.assertEqual(inspect_sample(directory, sample, case)["executionStatus"], "budget_exceeded")
+        for change in ("runtime", "all", "traversal", "missing"):
+            with self.subTest(change=change):
+                altered = load_json(path)
+                links = altered["association"]
+                if change == "runtime":
+                    links["runtimeReport"] = links["casePath"]
+                elif change == "missing":
+                    del links["runDir"]
+                else:
+                    replacement = str(uuid4()) if change == "all" else "../tasks/" + sample["caseRunId"]
+                    for field in ("casePath", "runtimeReport", "evidencePath", "runDir"):
+                        links[field] = links[field].replace(sample["caseRunId"], replacement)
+                    altered["recording"]["inspection"]["runDir"] = links["runDir"]
+                _replace(path, altered)
+                with self.assertRaisesRegex(ValueError, "evaluation"):
+                    inspect_sample(directory, sample, case)
+                _replace(path, saved)
+
     def test_consistent_relabelling_of_both_option_files_does_not_change_actual_query(self):
         for name in ("retry", "lookup"):
             with self.subTest(name=name):

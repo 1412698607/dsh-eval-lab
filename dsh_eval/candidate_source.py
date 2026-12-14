@@ -1,12 +1,13 @@
 """Read a failed task archive without invoking the task runner or changing its files."""
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from uuid import UUID
 
 from .archive_paths import _is_link, _member
 from .assertion_comparison import _file_digest, _read_input
 from .diagnostics import assertion_causes
 from .environment import snapshot_digest
 from .evaluate import evaluate
-from .formats import require, validate_case, validate_evidence
+from .formats import nonempty_unicode, require, validate_case, validate_evidence
 from .runner import classify_execution
 
 
@@ -26,6 +27,48 @@ def _dependency(root, name):
         require(not _is_link(current), "Candidate inputs cannot contain links or junctions")
     require(path.resolve().is_relative_to(root), "Candidate input escapes the evidence directory")
     return path
+
+
+def _task_directory(directory):
+    """Recognize runner-owned task locations without imposing their layout on other archives."""
+    parent = directory.parent
+    if parent.name != "tasks" and not (parent.name == "cases" and parent.parent.parent.name == "batches"):
+        return False
+    try:
+        return str(UUID(directory.name)) == directory.name
+    except ValueError:
+        return False
+
+
+def _evaluation_association(result, evidence):
+    """Check the original links as text. Only current, independently selected inputs may be opened."""
+    error = "Invalid saved evaluation association"
+    require(isinstance(result, dict) and isinstance(result.get("association"), dict)
+            and isinstance(result.get("recording"), dict), error)
+    association = result["association"]
+    members = {"evidencePath": "evidence.json", "runDir": evidence["runDir"]}
+    if "runtimeReport" in evidence:
+        members["runtimeReport"] = evidence["runtimeReport"]
+    require(set(association) == {"runId", "sessionId", "casePath", *members}
+            and all(association[k] == evidence[k] for k in ("runId", "sessionId"))
+            and all(nonempty_unicode(v) and "\0" not in v for v in association.values()), error)
+    paths = {k: association[k].replace("\\", "/") for k in ("casePath", *members)}
+    # Older offline evaluations can use an independent frozen case. The runtime
+    # and recording, however, are always resolved relative to the evidence file.
+    case = PurePosixPath(paths["casePath"])
+    base = PurePosixPath(paths["evidencePath"]).parent
+    require(all((path.is_absolute() or PureWindowsPath(path).is_absolute()) and ".." not in path.parts
+                for path in (case, base)) and case.name and case.as_posix() == paths["casePath"]
+            and all(paths[key] == (base / name.replace("\\", "/")).as_posix() for key, name in members.items()),
+            error)
+    if _task_directory(base):
+        require(base.name == evidence["caseRunId"], error)
+    if case.name == "case.json" and _task_directory(case.parent):
+        require(case.parent.name == evidence["caseRunId"], error)
+    inspection = result["recording"].get("inspection")
+    require(inspection is None or isinstance(inspection, dict) and inspection.get("runDir") == association["runDir"],
+            error)
+    return base, case
 
 
 def _check_runtime(runtime, evidence, *, stateful):
@@ -89,6 +132,8 @@ def _capture(evidence_path, *, verify_only=False):
             require(not PureWindowsPath(evidence[key]).anchor, "Expected relative recording and runtime paths")
     saved_present = _dependency(root, "evaluation.json").exists()
     saved = capture("evaluation.json", parse=not verify_only) if saved_present else None
+    if saved_present and not verify_only:
+        _evaluation_association(saved, evidence)
     if "runtimeReport" in evidence:
         runtime = capture(evidence["runtimeReport"], parse=not verify_only)
         if not verify_only:
@@ -117,7 +162,7 @@ def _scoring_fields(result):
     require(isinstance(result, dict) and isinstance(result.get("association"), dict)
             and isinstance(result.get("recording"), dict)
             and isinstance(result["recording"].get("inspection"), dict), "Invalid saved evaluation")
-    # Ignore the historical location and evaluation time, never follow stored absolute paths.
+    # Compare scoring independently of the checked historical location and evaluation time.
     inspection = {key: value for key, value in result["recording"]["inspection"].items() if key != "runDir"}
     keys = ("evaluationFormatVersion", "caseId", "caseRunId", "batchId", "case", "source", "configuration",
             "budgetEnforcement", "execution", "assertions", "assertionDiagnostics", "outcome")

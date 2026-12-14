@@ -8,11 +8,13 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from dsh_eval.calibration_source import read_sample
 from dsh_eval.environment import snapshot_digest
 from dsh_eval.evaluate import evaluate
 from dsh_eval.formats import load_json
 from dsh_eval.runner import ROOT, SYNTHETIC_ADAPTER, run_synthetic_case, save_json
 from dsh_eval.strategy_divergence import first_divergence, inspect_behavior
+from dsh_eval.strategy_evidence import inspect_sample
 
 
 CREATE = ["create_ticket", {"key": "request-001", "title": "Replace keyboard"}]
@@ -73,10 +75,12 @@ class BehaviorTests(unittest.TestCase):
                 "case": case, "files": _files(directory)}
 
         run("baseline")
+        run("listed", "ticket-reconcile-list")
         run("blind", "ticket-blind-retry")
         run("duplicate", "ticket-duplicate")
         run("claim", "ticket-claim-success", "before_commit")
         run("stop", "ticket-reconcile-list", "before_commit", 2)
+        run("lookup_stop", "ticket-reconcile", "before_commit", 2)
         run("regression", operations=[CREATE, CREATE])
         run("changed_key", operations=[CREATE, ["get_ticket", {"key": "request-002"}]])
         run("reordered", operations=[LOOKUP, CREATE])
@@ -197,9 +201,15 @@ class BehaviorTests(unittest.TestCase):
     def test_query_timeout_requires_delay_in_completed_and_budget_stopped_tasks(self):
         delayed = inspect_behavior(*self.samples["delayed"])
         self.assertEqual(delayed["steps"][3]["text"], "Error: TOOL_TIMEOUT: request-001")
-        for key, target in (("baseline", "request-001"), ("stop", "eval_list_tickets")):
+        self.assertEqual((delayed["outcome"], delayed["reasonCode"]), ("failed", "ticket_unverified_completion"))
+        for key, target in (("baseline", "request-001"), ("listed", "eval_list_tickets"),
+                            ("lookup_stop", "request-001"), ("stop", "eval_list_tickets")):
             with self.subTest(key=key):
                 root, sample = self.copy_sample(key)
+                stopped = sample["maxToolCalls"] == 2
+                expected = "unevaluable" if stopped else "passed"
+                self.assertEqual(inspect_sample(root, sample, sample["case"])["outcome"], expected)
+                self.assertEqual(read_sample(root / "evidence.json")[-1]["outcome"], expected)
                 trace, = root.glob("traces/*/*.jsonl")
                 status = trace.with_suffix(".status.json")
                 lines = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
@@ -210,9 +220,24 @@ class BehaviorTests(unittest.TestCase):
                 trace.write_bytes(data)
                 _write(status, {**load_json(status), "sha256": hashlib.sha256(data).hexdigest(),
                                 "writtenBytes": len(data)})
-                _write(root / "evaluation.json", evaluate(root / "case.json", root / "evidence.json"))
-                with self.assertRaisesRegex(ValueError, "immediate synthetic ticket query"):
-                    inspect_behavior(root, {**sample, "files": _files(root)})
+                result = evaluate(root / "case.json", root / "evidence.json")
+                self.assertEqual(result["recording"]["outcome"], "complete")
+                self.assertEqual(result["outcome"], "unevaluable")
+                self.assertEqual(result["assertions"]["outcome"], "not_run" if stopped else "insufficient_evidence")
+                self.assertEqual({row["reasonCode"] for row in result["assertionDiagnostics"]["results"]},
+                                 {"execution_not_completed" if stopped else "evaluation_evidence_invalid"})
+                reason = "immediate synthetic ticket query"
+                if not stopped:
+                    self.assertIn(reason, result["assertions"]["reason"])
+                _write(root / "evaluation.json", result)
+                sample["files"] = _files(root)
+                with self.assertRaisesRegex(ValueError, reason if stopped else "Missing verified ticket history or scoring"):
+                    inspect_behavior(root, sample)
+                with self.assertRaisesRegex(ValueError, reason if stopped else "Incomplete or conflicting recovery result"):
+                    inspect_sample(root, sample, sample["case"])
+                with self.assertRaisesRegex(ValueError, reason):
+                    read_sample(root / "evidence.json")
+                self.assertEqual(_files(root), sample["files"])
 
     def test_stop_requires_a_real_refusal_even_with_a_resealed_recording(self):
         root, sample = self.copy_sample("stop")

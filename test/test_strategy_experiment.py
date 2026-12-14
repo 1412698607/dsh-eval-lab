@@ -175,6 +175,21 @@ class StrategyExperimentTests(unittest.TestCase):
         with patch.object(strategy, "POLICY", strategy.TEMPLATE):
             self.verify(2)
 
+    def test_redirected_case_is_rejected_even_with_a_matching_observation_digest(self):
+        report = deepcopy(self.report)
+        first, other = report["observations"][:2]
+        path = self.directory / "tasks" / first["caseRunId"] / "evaluation.json"
+        target = self.directory / "report.json"
+        self.addCleanup(path.write_bytes, path.read_bytes())
+        self.addCleanup(target.write_bytes, target.read_bytes())
+        saved = load_json(path)
+        saved["association"]["casePath"] = str(self.directory / "tasks" / other["caseRunId"] / "case.json")
+        path.write_bytes(strategy._json(saved))
+        first["files"]["evaluation.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        target.write_bytes(strategy._json(report))
+        self.assertEqual(strategy.render_summary(report), (self.directory / "summary.md").read_text(encoding="utf-8"))
+        self.verify(2)
+
     def test_rejects_unexpected_verdict_and_late_source_change(self):
         real_inspect = strategy.inspect_sample
         with patch.object(strategy, "inspect_sample", side_effect=lambda *args: {**real_inspect(*args), "admitted": 2}):

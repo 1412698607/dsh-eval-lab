@@ -32,6 +32,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Candidate verification failed' }
 
 `--output-dir` 指向源任务目录之外、尚不存在的目录。`--verify` 接收已生成的候选目录，需要同时提供原始证据。两种模式都先按原用例重评，再用候选在同一份证据上复验。执行须为 `completed`，录制须为 `complete`，任务及必需断言汇总须为 `failed`，结构化诊断须可用。若存在已保存的 `evaluation.json`，还会核对其身份和判分信息。仅诊断项失败、预算中止或证据不足的任务不能生成候选。
 
+保存的评测即使与重评分数相同，若[任务或录制关联](evaluation-format.md#已保存评测的关联)互相矛盾，也不能生成候选。工单任务还会核对合成查询的调度条件，避免把不可能出现的超时提取成策略失败用例。
+
 如果任务使用状态化工具，须由 `evidence.json` 的 `environmentSnapshotSha256` 绑定快照。运行报告还须能确认宿主正常关闭、执行协议完成、请求与会话和模型配置一致。仅提取回答类断言时也要满足这些条件。普通非状态化任务仍可使用不带运行报告的旧证据。
 
 本例先输出 `candidate=created`，再输出 `candidate=verified`。两次都是 `status=pending_review`、`omitted=2`。断言 `recovery` 的失败原因码为 `ticket_blind_retry`。对照 `locations` 和原任务 `runtime.json` 的 `environmentSnapshot.ticketState.attempts`，可核对这条时间线。

@@ -1,18 +1,15 @@
 """Exercise and recheck the synthetic same-name strategy regression gates."""
 import argparse
 from contextlib import ExitStack
-import hashlib
 import os
-from pathlib import Path
-import stat
 import subprocess
 import sys
 from uuid import uuid4
 
+from . import workflow_bundle
 from .candidate import _publish, _stage
 from .drill_report import checked_files
 from .drill_runner import DrillProcessError, run_drill
-from .environment import snapshot_digest
 from .formats import parse_json, require
 from .runner import ROOT
 from .strategy_experiment import _directory, _files, _inventory, _json, _read
@@ -23,51 +20,12 @@ EVIDENCE = {"baseline", "broken", "equivalent", "restored", "incomplete", "compa
 PUBLIC = {"drill.json", "summary.md"}
 
 
-def _digest(files):
-    return snapshot_digest({name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
-
-
 def read_summary(directory, *, bundle_sha256):
-    """Return the checked bytes only if both files match this workflow's generation."""
-    directory = _directory(directory)
-    _inventory(directory, PUBLIC)
-    files = {name: _read(directory / name) for name in PUBLIC}
-    require(_digest(files) == bundle_sha256, "Drill files differ from the verified generation")
-    return files["summary.md"]
-
-
-def _step_file(path, root):
-    """An Actions command file must not redirect changes into the checked drill."""
-    require(str(path).strip(), "Missing Actions file")
-    target = _directory(path).resolve()
-    if os.name == "nt":
-        require(":" not in target.name and not target.is_reserved() and target.name == target.name.rstrip(" ."),
-                "Invalid Windows step file")
-    require(not target.is_relative_to(root) and not root.is_relative_to(target)
-            and (target.parent.is_dir() or root.is_relative_to(target.parent)),
-            "Expected a step file outside the drill")
-    try:
-        info = target.lstat()
-    except FileNotFoundError:
-        return target
-    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Expected a regular step file")
-    return target
-
-
-def _append_step(path, root, data):
-    # Recheck immediately before appending. A previous record need not end with LF.
-    with _step_file(path, root).open("a+b") as stream:
-        if stream.seek(0, os.SEEK_END):
-            stream.seek(-1, os.SEEK_END)
-            if stream.read(1) != b"\n":
-                data = b"\n" + data
-        stream.write(data)
+    return workflow_bundle.read_summary(directory, PUBLIC, bundle_sha256=bundle_sha256)
 
 
 def publish_summary(directory, *, bundle_sha256):
-    """Append only the verified bytes to a separate Actions summary file."""
-    summary = read_summary(directory, bundle_sha256=bundle_sha256)
-    _append_step(os.environ["GITHUB_STEP_SUMMARY"], Path(directory).resolve().parent, summary)
+    workflow_bundle.publish_summary(directory, PUBLIC, bundle_sha256=bundle_sha256)
 
 
 def _artifacts(root, exits, files, *, verify):
@@ -116,7 +74,7 @@ def main(argv=None):
             root, _ = _output(default if args.output_dir is None else args.output_dir)
             if args.github_output:
                 phase = "invalid GITHUB_OUTPUT"
-                step_output = _step_file(os.environ["GITHUB_OUTPUT"], root)
+                step_output = workflow_bundle.step_file(os.environ["GITHUB_OUTPUT"], root)
                 phase = "invalid output, use a new directory without links"
             root.mkdir(parents=True, exist_ok=False)
             _inventory(_directory(root), ())
@@ -131,7 +89,7 @@ def main(argv=None):
         artifacts = _artifacts(root, exits, files, verify=verify)
         if args.github_output:
             phase = "step output failed, check GITHUB_OUTPUT"
-            _append_step(step_output, root, f"bundle_sha256={_digest(files)}\n".encode("ascii"))
+            workflow_bundle.write_output(step_output, root, files, PUBLIC)
     except KeyboardInterrupt:
         return 130
     except DrillProcessError as error:

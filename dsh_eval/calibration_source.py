@@ -5,7 +5,7 @@ import re
 
 from .archive_paths import _is_link, _member
 from .assertion_comparison import _file_digest, _read_input
-from .candidate_source import _check_runtime, _dependency
+from .candidate_source import _check_runtime, _dependency, _evaluation_association
 from .diagnostics import OUTCOMES
 from .environment import snapshot_digest
 from .evaluate import _assertion_identity, assertion_outcome, evaluate, text_of
@@ -131,13 +131,12 @@ def assert_unchanged(binding):
 def _check_identity(result, case, evidence, trace, digest):
     # Never follow absolute paths saved on a different machine. Match identities and rules,
     # preserving historical scores even when today's evaluator would score differently.
-    require(isinstance(result, dict) and type(result.get("evaluationFormatVersion")) is int
+    _evaluation_association(result, evidence)
+    require(type(result.get("evaluationFormatVersion")) is int
             and result["evaluationFormatVersion"] == evidence["evidenceFormatVersion"]
             and snapshot_digest(result.get("case")) == snapshot_digest(case)
             and all(snapshot_digest(result.get(k)) == snapshot_digest(evidence.get(k)) for k in
-                    ("caseRunId", "caseId", "source", "batchId", "configuration", "budgetEnforcement"))
-            and isinstance(result.get("association"), dict)
-            and all(result["association"].get(k) == evidence[k] for k in ("runId", "sessionId")),
+                    ("caseRunId", "caseId", "source", "batchId", "configuration", "budgetEnforcement")),
             "Calibration evaluation identity or case mismatch")
     assertions = result.get("assertions")
     require(isinstance(assertions, dict) and assertions.get("outcome") in OUTCOMES
@@ -217,7 +216,7 @@ def _snapshot(case, evidence, runtime, recorded_calls, results):
                     continue
             admitted[key] = (event, args)
         history = {"calls": admitted, "results": results, "environmentSnapshot": snapshot}
-        view["tickets"] = verify_ticket_history(history, case["environment"], [], text_of)["tickets"]
+        view["tickets"] = verify_ticket_history(history, case["environment"], [], text_of, source=evidence["source"])["tickets"]
     return view
 
 

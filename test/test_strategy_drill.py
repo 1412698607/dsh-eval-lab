@@ -14,6 +14,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from dsh_eval import strategy_drill as drill
+from dsh_eval.environment import snapshot_digest
 from test_strategy_ci import snapshot
 from test_strategy_workflow import block, field
 
@@ -223,7 +224,7 @@ class StrategyDrillTests(unittest.TestCase):
 
     def test_summary_step_rechecks_both_files_against_generation(self):
         self.command(0, "--output-dir", self.root, "--github-output")
-        digest = drill.snapshot_digest({name: hashlib.sha256(data).hexdigest() for name, data in FILES.items()})
+        digest = snapshot_digest({name: hashlib.sha256(data).hexdigest() for name, data in FILES.items()})
         self.assertEqual(self.step.read_bytes(), f"prior=1\nbundle_sha256={digest}\n".encode())
         workflow = (drill.ROOT / ".github/workflows/deterministic.yml").read_text(encoding="utf-8")
         script = self.base / "publish.py"

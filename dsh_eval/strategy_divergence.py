@@ -2,13 +2,15 @@
 from itertools import zip_longest
 from pathlib import Path
 
-from .candidate_source import _check_runtime, _dependency, _scoring_fields
+from .candidate_source import _check_runtime, _dependency
 from .environment import StatefulEnvironment, snapshot_digest
 from .evaluate import _same, evaluate, text_of
 from .formats import load_json, nonempty, parse_json, require
 from .metrics import number
 from .runner import classify_execution
-from .strategy_evidence import _capture, _json_lines, _recorded_events, _single_text, assert_sample_unchanged
+from .strategy_evidence import (
+    _capture, _check_saved_evaluation, _json_lines, _recorded_events, _single_text, assert_sample_unchanged,
+)
 from .strategy_report import POLICIES
 from .ticket_recovery import verify_ticket_history
 
@@ -74,7 +76,6 @@ def _steps(root, case, evidence, snapshot, events, count, route, end, stopped):
     # Validate even the rejected request against the bridge schema. Never execute it.
     bridge = StatefulEnvironment(case["environment"], evidence["caseRunId"], case["budget"])
     bridge.bind(evidence["sessionId"])
-    delays = {tool: iter(values) for tool, values in bridge.delays.items()}
     calls, results, creates, steps = {}, {}, [], []
     for i, request in enumerate(lines[2:]):
         bridge._validate(request)
@@ -95,18 +96,12 @@ def _steps(root, case, evidence, snapshot, events, count, route, end, stopped):
             continue
         if name == "eval_create_ticket":
             creates.append(call_id)
-        elif name in ("eval_get_ticket", "eval_list_tickets"):
-            # submit() polls at the admission timestamp, so a zero-delay
-            # lookup is already ready before its positive timeout can expire.
-            delay = next(delays[name], 0) if name in delays else 0
-            require(delay or not (message["isError"] and text.startswith("Error: TOOL_TIMEOUT: ")),
-                    "Unexpected timeout for an immediate synthetic ticket query")
         calls[call_id], results[call_id] = (call, args), result
     require([item["requestId"] for item in snapshot["ticketState"]["attempts"]] == creates,
             "Ticket receipts disagree with admitted requests")
     if stopped:
         view = {"calls": calls, "results": results, "environmentSnapshot": snapshot}
-        verify_ticket_history(view, case["environment"], events, text_of)
+        verify_ticket_history(view, case["environment"], events, text_of, source=evidence["source"])
     else:
         answer = events[-2]["data"]
         require("usage" not in answer, "Unexpected model usage in synthetic answer")
@@ -122,9 +117,7 @@ def _inspect(root, sample):
     root = root.resolve()
     runtime = load_json(root / "runtime.json")
     result = evaluate(root / "case.json", root / "evidence.json")
-    saved = load_json(root / "evaluation.json")
-    require(result["recording"]["outcome"] == "complete" and _same(_scoring_fields(result), _scoring_fields(saved))
-            and _same(result["metrics"], saved["metrics"]), "Incomplete recording or conflicting saved evaluation")
+    _check_saved_evaluation(load_json(root / "evaluation.json"), result, evidence)
     session, = result["recording"]["inspection"]["sessions"]
     events = _recorded_events(_dependency(root, Path(evidence["runDir"]) / session["traceFile"]))
     count = sum(event["type"] == "tool/call" for event in events)

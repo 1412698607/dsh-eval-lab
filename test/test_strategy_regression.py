@@ -1,5 +1,6 @@
 """Exercise the public strategy gates on fixed synthetic archives only."""
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -106,6 +107,31 @@ class StrategyGateTests(unittest.TestCase):
         for pair in (report["pairs"][0], report["pairs"][2]):
             self.assertFalse({"evidencePath", "evaluationPath", "tracePath"} & pair["candidate"].keys())
         self.assertEqual(report["pairs"][2]["candidate"]["error"], "ValueError")
+
+    def test_resealed_inspection_redirect_only_invalidates_one_pair_and_keeps_a_regression(self):
+        right = shutil.copytree(self.right, self.root / "redirected")
+        manifest = load_json(right / "manifest.json")
+        key, = (row["caseRunId"] for row in load_json(right / "plan.json")["samples"]
+                if row["maxToolCalls"] == 3 and row["fault"] == "before_commit")
+        row, = (item for item in manifest["tasks"] if item["caseRunId"] == key)
+        path = right / "tasks" / key / "evaluation.json"
+        saved = load_json(path)
+        saved["recording"]["inspection"]["runDir"] = str(self.left / "traces")
+        path.write_bytes(gate._json(saved))
+        row["files"]["evaluation.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        (right / "manifest.json").write_bytes(gate._json(manifest))
+        report = self.compare(self.left, right, "inspection", 2)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual([r["change"] for r in report["pairs"]], ["bothPassed", "incomparable", "regressed"])
+        self.assertEqual((report["counts"]["comparable"], report["counts"]["regressed"]), (2, 1))
+        self.assertIs(report["hasRegressions"], True)
+        pair = report["pairs"][1]
+        self.assertEqual(pair["gaps"], ["candidate_invalid_evidence"])
+        self.assertIsNone(pair["firstDivergence"])
+        for field in ("tracePath", "evaluationPath", "evidencePath"):
+            self.assertIn(field, pair["baseline"])
+            self.assertNotIn(field, pair["candidate"])
+        self.assertNotIn(key, gate.render_summary(report))
 
     def test_longer_plan_keeps_capture_error_interruption_and_unstarted_slots(self):
         source = self.root / "stopped"

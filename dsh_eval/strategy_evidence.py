@@ -1,12 +1,12 @@
 """Verify one frozen synthetic policy sample and read its freshly scored observations."""
 import hashlib
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from uuid import UUID
 
 from .archive_paths import _is_link
 from .assertion_comparison import _file_digest, _read_input
 from .candidate_focus import _locations
-from .candidate_source import _check_runtime, _dependency, _scoring_fields
+from .candidate_source import _check_runtime, _dependency, _evaluation_association, _scoring_fields
 from .environment import snapshot_digest
 from .evaluate import evaluate, text_of
 from .formats import load_json, parse_json, require, validate_case, validate_evidence
@@ -21,18 +21,19 @@ def _file(root, name):
     return path
 
 
-def _association(evaluation, row):
-    # Moved captures keep the original absolute references. Compare them as text only.
-    association = evaluation["association"]
-    path = PurePosixPath(association["evidencePath"].replace("\\", "/"))
-    base = path.parent
-    expected = {"evidencePath": base / "evidence.json", "casePath": base / "case.json",
-                "runtimeReport": base / "runtime.json", "runDir": base / "traces" / row["runId"]}
-    require(base.parts[-2:] == ("tasks", row["caseRunId"]) and ".." not in base.parts
-            and evaluation["recording"]["inspection"]["runDir"] == association["runDir"]
-            and set(association) == {"runId", "sessionId", *expected}
-            and all(association[key].replace("\\", "/") == value.as_posix() for key, value in expected.items())
-            and all(association[key] == row[key] for key in ("runId", "sessionId")), "Evaluation link mismatch")
+def _association(evaluation, evidence):
+    base, case = _evaluation_association(evaluation, evidence)
+    require(base.parts[-2:] == ("tasks", evidence["caseRunId"]) and case == base / "case.json",
+            "Strategy evaluation link mismatch")
+
+
+def _check_saved_evaluation(saved, fresh, evidence):
+    # A matching verdict cannot repair a redirect in the archived evaluation.
+    _association(saved, evidence)
+    require(fresh["recording"]["outcome"] == "complete"
+            and snapshot_digest(_scoring_fields(fresh)) == snapshot_digest(_scoring_fields(saved))
+            and snapshot_digest(fresh["metrics"]) == snapshot_digest(saved["metrics"]),
+            "Incomplete recording or saved strategy evaluation conflicts with fresh scoring")
 
 
 def _capture(root, sample, case):
@@ -201,7 +202,7 @@ def _check_calls(root, case, evidence, snapshot, events, operations, route, end,
     if stopped:
         # Verify only the admitted prefix. The refusal is not an executed ticket creation.
         view = {"calls": calls, "results": results, "environmentSnapshot": snapshot}
-        history = verify_ticket_history(view, case["environment"], events, text_of)
+        history = verify_ticket_history(view, case["environment"], events, text_of, source=evidence["source"])
         require(not history["tickets"] and history["steps"][1]["outcome"] in ("observed", "NOT_FOUND"),
                 "Unconfirmed absence before budget refusal")
         return [*locations, {"endSeq": events[-1]["seq"]}]
@@ -216,11 +217,7 @@ def _inspect(root, sample, case):
     stopped = evidence["execution"]["status"] == "budget_exceeded"
     route, end = _check_runtime_evidence(root, sample, case, evidence, runtime, len(operations), stopped)
     result = evaluate(root / "case.json", root / "evidence.json")
-    saved = load_json(root / "evaluation.json")
-    require(result["recording"]["outcome"] == "complete"
-            and snapshot_digest(_scoring_fields(result)) == snapshot_digest(_scoring_fields(saved))
-            and snapshot_digest(result["metrics"]) == snapshot_digest(saved["metrics"]),
-            "Incomplete recording or saved strategy evaluation conflicts with fresh scoring")
+    _check_saved_evaluation(load_json(root / "evaluation.json"), result, evidence)
     session, = result["recording"]["inspection"]["sessions"]
     events = _recorded_events(_dependency(root, Path(evidence["runDir"]) / session["traceFile"]))
     snapshot = runtime["environmentSnapshot"]

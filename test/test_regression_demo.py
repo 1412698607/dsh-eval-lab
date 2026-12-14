@@ -5,7 +5,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import signal
 import subprocess
@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from dsh_eval.formats import load_json
 from dsh_eval.regression_demo import _check_comparison, _compare, generate_regression_demo, main
+from dsh_eval.regression_demo_check import check_suite
 from dsh_eval.runner import ROOT
 from dsh_eval import regression_demo
 
@@ -70,7 +71,8 @@ class RegressionDemoTests(unittest.TestCase):
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.base = Path(cls.temporary.name).resolve()
         cls.directory = cls.base / "first"
-        cls.index = generate_regression_demo(cls.directory)
+        cls.verified = []
+        cls.index = generate_regression_demo(cls.directory, on_verified=cls.verified.append)
 
     def scenario(self, name):
         return next(row for row in self.index["scenarios"] if row["id"] == name)
@@ -126,6 +128,7 @@ class RegressionDemoTests(unittest.TestCase):
         self.assertEqual({path.name for path in artifacts.iterdir()},
                          {"no-regression.json", "regression.json", "incomplete.json", "summary.md", "index.json"})
         self.assertTrue(all(path.is_file() for path in artifacts.iterdir()))
+        self.assertEqual(self.verified, [{path.name: path.read_bytes() for path in artifacts.iterdir()}])
         self.assertEqual(load_json(artifacts / "index.json"), self.index)
         self.assertTrue(self.index["sourceArchivesUnchanged"])
         checked = 0
@@ -175,8 +178,145 @@ class RegressionDemoTests(unittest.TestCase):
         output = self.base / "input-error.json"
         with self.assertRaisesRegex(ValueError, "incomplete comparison failed \\(exit 2\\).*normal, model-free comparison") as error:
             _compare(self.base / "missing-baseline.json", self.scenario("incomplete")["candidatePath"], output, "incomplete")
-        self.assertIn("stderr tail: (empty)", str(error.exception))
+        self.assertNotIn("missing-baseline", str(error.exception))
         self.assertFalse(output.exists())
+
+    def test_verified_comparisons_can_be_checked_without_opening_their_original_paths(self):
+        for root in (PureWindowsPath(r"C:\demo\门禁"), PurePosixPath("/tmp/门禁")):
+            reports = {}
+            for row in self.index["scenarios"]:
+                report = load_json(row["comparisonPath"])
+                for side in ("baseline", "candidate"):
+                    for source, field in [(report[side], "sourceResult"),
+                                          *((pair[side], "sourceEvidencePath") for pair in report["samples"])]:
+                        if source[field]:
+                            source[field] = str(root / Path(source[field]).relative_to(self.directory).as_posix())
+                _check_comparison(report, row["id"], row["actualExitCode"])
+                reports[row["id"]] = report
+            check_suite(reports)
+
+    def test_regression_rejects_forged_rows_counts_types_and_verdicts(self):
+        original = load_json(self.scenario("regression")["comparisonPath"])
+        first, second = original["samples"]
+        for key, value in (
+            ("regressionComparisonFormatVersion", True), ("exitCode", 1.0), ("modelCalled", 0),
+            ("error", "unexpected"), ("samples.0.source", "live"), ("samples.0.candidate", None),
+            ("counts.regression", True), ("counts.unchanged_passed", 1.0), ("counts.total", 2.0),
+            ("hasRegressions", 1), ("outcome", "passed"), ("candidate.plannedSamples", 2.0),
+            ("baseline.planVerification.fingerprint.version", True), ("configurationChanges", ["provider"]),
+            ("samples", [first, first]), ("samples", [first]), ("samples", [second, first]),
+            ("samples.0.repeatIndex", True), ("samples.1.repeatIndex", 1), ("samples.0.caseEntryId", "other"),
+            ("samples.0.candidate.repeatIndex", 1.0), ("samples.1.candidate.sampleId", "sample-000001"),
+            ("samples.0.change", "unchanged_passed"), ("samples.0.reasons", ["other"]), ("samples.0.taskChanges", ["input"]),
+            ("samples.0.candidate.status", "skipped"), ("samples.0.candidate.source", "live"),
+            ("samples.0.candidate.outcome", "passed"), ("samples.0.candidate.assertionOutcome", "passed"),
+            ("samples.0.candidate.saved.outcome", "passed"), ("samples.0.candidate.verification", "unavailable"),
+            ("samples.0.candidate.diagnosticSummary.outcomes.failed", True),
+            ("samples.1.candidate.runId", first["candidate"]["runId"]),
+            ("samples.0.candidate.runId", first["baseline"]["runId"]),
+            ("samples.0.candidate.sessionId", ""), ("samples.0.candidate.caseRunId", None),
+            ("samples.0.candidate.sourceEvidencePath", second["candidate"]["sourceEvidencePath"]),
+            ("candidate.sourceResult", original["baseline"]["sourceResult"]),
+            ("candidate.experimentId", original["baseline"]["experimentId"]),
+        ):
+            with self.subTest(field=key):
+                report = deepcopy(original)
+                target = report
+                *parts, field = key.split(".")
+                for part in parts:
+                    target = target[int(part) if part.isdigit() else part]
+                target[field] = value
+                with self.assertRaises(ValueError):
+                    _check_comparison(report, "regression", 1)
+        for code in (True, 1.0, 2):
+            with self.subTest(exit=code), self.assertRaises(ValueError):
+                _check_comparison(original, "regression", code)
+
+    def test_incomplete_requires_one_regression_and_the_second_candidate_unstarted(self):
+        original = load_json(self.scenario("incomplete")["comparisonPath"])
+        for field, value in (("source", "synthetic"), ("outcome", "failed"), ("executionStatus", "completed"),
+                             ("configurationMatch", "matched"), ("verification", "verified"),
+                             ("caseRunId", original["samples"][0]["candidate"]["caseRunId"])):
+            report = deepcopy(original)
+            report["samples"][1]["candidate"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                _check_comparison(report, "incomplete", 2)
+        for index, change, reasons in ((0, "unavailable", []), (1, "unavailable", []),
+                                       (1, "missing_in_candidate", ["candidate_evidence_unavailable"])):
+            report = deepcopy(original)
+            report["samples"][index].update(change=change, reasons=reasons)
+            with self.subTest(pair=index, change=change), self.assertRaises(ValueError):
+                _check_comparison(report, "incomplete", 2)
+
+    def test_matching_verdict_cannot_substitute_another_experiment_or_recording(self):
+        report = load_json(self.scenario("no-regression")["comparisonPath"])
+        baseline, candidate = self.index["baselinePath"], self.scenario("no-regression")["candidatePath"]
+        with self.assertRaises(ValueError):
+            _check_comparison(report, "no-regression", 0, baseline=candidate, candidate=baseline)
+        first, second = (row["candidate"] for row in report["samples"])
+        first["runId"], second["runId"] = second["runId"], first["runId"]
+        with self.assertRaises(ValueError):
+            _check_comparison(report, "no-regression", 0, baseline=baseline, candidate=candidate)
+        path = Path(candidate)
+        original = path.read_bytes()
+        try:
+            saved = load_json(path)
+            saved["samples"][0]["evaluationPath"] = saved["samples"][1]["evaluationPath"]
+            path.write_text(json.dumps(saved), encoding="utf-8")
+            report = load_json(self.scenario("no-regression")["comparisonPath"])
+            with self.assertRaises(ValueError):
+                _check_comparison(report, "no-regression", 0, baseline=baseline, candidate=candidate)
+        finally:
+            path.write_bytes(original)
+
+    def test_execution_identity_cannot_be_reused_by_different_candidates(self):
+        reports = {row["id"]: load_json(row["comparisonPath"]) for row in self.index["scenarios"]}
+        reports["incomplete"]["samples"][0]["candidate"]["runId"] = reports["regression"]["samples"][0]["candidate"]["runId"]
+        with self.assertRaises(ValueError):
+            check_suite(reports)
+
+    def test_real_process_rejects_crash_after_report_stderr_and_typed_file_differences(self):
+        # Use the successful CLI's complete report and exit with its real gate code.
+        for name, fault, reason in (
+            ("crash", "raise RuntimeError('PRIVATE_CHILD_PAYLOAD')", "nonempty stderr"),
+            ("warning", "sys.stderr.buffer.write(b' ')", "nonempty stderr"),
+            ("binary", "sys.stderr.buffer.write(b'\\xff')", "nonempty stderr"),
+            ("stdout", "print('PRIVATE_CHILD_PAYLOAD')", "invalid stdout"),
+            ("bool", "obj['counts']['regression'] = True", "output file"),
+            ("float", "obj['samples'][0]['repeatIndex'] = 1.0", "output file"),
+        ):
+            with self.subTest(fault=name):
+                directory = self.base / ("fixture-" + name)
+                package = directory / "dsh_eval"
+                package.mkdir(parents=True)
+                (package / "__init__.py").touch()
+                original = self.scenario("regression")
+                output = directory / "result.json"
+                (package / "__main__.py").write_text(
+                    "import json, sys\nfrom pathlib import Path\n"
+                    f"raw = Path({original['comparisonPath']!r}).read_bytes()\n"
+                    "path = Path(sys.argv[-1])\npath.write_bytes(raw)\n"
+                    "sys.stdout.buffer.write(raw)\nsys.stdout.buffer.flush()\n"
+                    "obj = json.loads(raw)\n" + fault + "\n"
+                    "path.write_text(json.dumps(obj), encoding='utf-8')\nsys.exit(1)\n", encoding="utf-8")
+                with patch.object(regression_demo, "ROOT", directory):
+                    with self.assertRaisesRegex(ValueError, r"regression comparison failed \(exit 1\).*" + reason) as error:
+                        _compare(self.index["baselinePath"], original["candidatePath"], output, "regression")
+                self.assertNotIn("PRIVATE_CHILD_PAYLOAD", str(error.exception))
+                if name == "crash":
+                    self.assertEqual(output.read_bytes(), Path(original["comparisonPath"]).read_bytes())
+
+    def test_later_comparison_cannot_replace_already_checked_file_before_publication(self):
+        def substitute(baseline, candidate, output, scenario):
+            result = _compare(baseline, candidate, output, scenario)
+            if scenario == "incomplete":
+                output.with_name("regression.json").write_bytes(output.read_bytes())
+            return result
+
+        verified = []
+        with patch.object(regression_demo, "_compare", substitute), self.assertRaises(ValueError):
+            generate_regression_demo(self.base / "changed-report", on_verified=verified.append)
+        self.assertEqual(verified, [])
 
     def test_existing_outputs_and_file_parents_fail_without_overwriting(self):
         index_path = Path(self.index["artifactsDirectory"]) / "index.json"

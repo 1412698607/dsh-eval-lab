@@ -3,20 +3,22 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 from uuid import uuid4
 
+from . import workflow_bundle
+from .evaluate import _same
 from .experiment import plan_experiment, run_experiment
 from .formats import load_json, parse_json, require
+from .regression_demo_check import SCENARIOS, check_comparison as _check_comparison, check_suite
 from .runner import ROOT, _process_options, save_json, stop_process_tree
+from .strategy_experiment import _directory, _files, _inventory, _json, _read
 
 
-SCENARIOS = (("no-regression", 0), ("regression", 1), ("incomplete", 2))
 ARTIFACT_NAMES = frozenset(("no-regression.json", "regression.json", "incomplete.json", "summary.md", "index.json"))
-COUNT_NAMES = ("regression", "improvement", "unchanged_passed", "unchanged_failed",
-               "missing_in_baseline", "missing_in_candidate", "incompatible", "unavailable", "compared", "total")
 COMPARISON_TIMEOUT = 60
 
 
@@ -25,70 +27,42 @@ def _digests(directory):
             for path in sorted(directory.rglob("*")) if path.is_file()}
 
 
-def _check_comparison(result, scenario, actual_code):
-    expected_code = dict(SCENARIOS)[scenario]
-    expected = dict.fromkeys(COUNT_NAMES, 0)
-    expected.update(total=2, compared=1 if scenario == "incomplete" else 2)
-    if scenario == "no-regression":
-        expected["unchanged_passed"] = 2
-    else:
-        expected.update(regression=1, **{"unavailable" if scenario == "incomplete" else "unchanged_passed": 1})
-    require(isinstance(result, dict) and result.get("regressionComparisonFormatVersion") == 1
-            and result.get("status") == "compared" and result.get("modelCalled") is False,
-            "Regression demo requires a normal, model-free comparison, not an input error")
-    require(type(result.get("exitCode")) is int and actual_code == result["exitCode"] == expected_code,
-            f"Unexpected regression CLI exit code for {scenario}")
-    require(result.get("outcome") == ("passed", "failed", "unevaluable")[expected_code]
-            and result.get("counts") == expected
-            and result.get("hasRegressions") is (expected_code != 0)
-            and result.get("comparability") == {"status": "incomplete" if expected_code == 2 else "comparable", "issues": []},
-            f"Unexpected regression coverage or verdict for {scenario}")
-    require(result["baseline"]["experimentId"] != result["candidate"]["experimentId"]
-            and all(result[side]["planVerification"]["status"] == "verified" for side in ("baseline", "candidate")),
-            "Regression demo requires independently recorded, verified experiment inputs")
-    rows = result["samples"]
-    require(isinstance(rows, list) and len(rows) == 2, "Regression demo lost its two planned pairs")
-    for row in rows:
-        for side in ("baseline", "candidate"):
-            sample = row[side]
-            if sample["status"] == "finished":
-                require(sample["source"] == "synthetic" and sample["verification"] == "verified"
-                        and sample["configurationMatch"] == "matched"
-                        and sample["executionStatus"] == "completed" and sample["recordingOutcome"] == "complete",
-                        "Regression demo lost its verified synthetic recording")
-            else:
-                require(scenario == "incomplete" and side == "candidate" and sample["status"] == "skipped",
-                        "Unexpected unavailable regression demo input")
-    for identity in ("caseRunId", "runId", "sessionId"):
-        left = {row["baseline"][identity] for row in rows}
-        right = {row["candidate"][identity] for row in rows if row["candidate"][identity] is not None}
-        require(not left & right, "Regression demo inputs share an execution identity")
+class _ComparisonError(ValueError):
+    """Only disclose the fixed scenario, observed exit and failing check."""
 
 
 def _compare(baseline, candidate, output, scenario):
     command = [sys.executable, "-m", "dsh_eval", "--compare-baseline", str(baseline),
                "--candidate", str(candidate), "--output", str(output)]
     with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, encoding="utf-8", **_process_options()) as process:
+                          **_process_options()) as process:
         try:
             stdout, stderr = process.communicate(timeout=COMPARISON_TIMEOUT)
         finally:
             stop_process_tree(process)
-    completed = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    code = process.returncode
+    reason = "nonempty stderr"
     try:
-        result = parse_json(completed.stdout)
-        _check_comparison(result, scenario, completed.returncode)
-        require(load_json(output) == result, "Regression CLI output file differs from stdout")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
-        detail = completed.stderr[-2000:] or "(empty)"
-        raise ValueError(f"Regression demo {scenario} comparison failed (exit {completed.returncode}): "
-                         f"{error}; stderr tail: {detail}") from error
-    return completed.returncode, result
+        # A traceback after printing a valid regression also exits 1.
+        require(not stderr, reason)
+        reason = "invalid stdout"
+        result = parse_json(stdout.decode("utf-8"))
+        reason = "expected a normal, model-free comparison with the planned samples and exit code"
+        _check_comparison(result, scenario, code, baseline=baseline, candidate=candidate)
+        reason = "invalid output file or difference from stdout"
+        require(_same(parse_json(_read(Path(output)).decode("utf-8")), result), reason)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
+        raise _ComparisonError(f"Regression demo {scenario} comparison failed (exit {code}): {reason}") from None
+    return code, result
 
 
-def generate_regression_demo(output_dir=None):
-    """Return zero-worthy demo results only when all three expected CLI outcomes match."""
-    directory = Path(output_dir if output_dir is not None else ROOT / "runs/regression-demo" / str(uuid4()))
+def _demo_directory(output_dir):
+    return Path(output_dir) if output_dir is not None else ROOT / "runs/regression-demo" / str(uuid4())
+
+
+def generate_regression_demo(output_dir=None, *, on_verified=None):
+    """Check all three gates and pass the verified five files to an optional publisher."""
+    directory = _demo_directory(output_dir)
     directory.mkdir(parents=True, exist_ok=False)
     directory = directory.resolve()
     inputs, artifacts = directory / "inputs", directory / "artifacts"
@@ -119,17 +93,25 @@ def generate_regression_demo(output_dir=None):
                 "Regression demo must not execute live models")
         require(experiment["status"] == ("stopped" if name == "incomplete" else "completed"),
                 "Synthetic experiment did not reach its expected terminal state")
-        paths[name] = Path(experiment["experimentDirectory"]) / "experiment-result.json"
+        path = directory / "experiments" / experiment["experimentId"] / "experiment-result.json"
+        require(str(path.parent) == experiment["experimentDirectory"] and _same(experiment, load_json(path)),
+                "Unexpected saved regression demo experiment")
+        paths[name] = path
 
     source_roots = (inputs, directory / "experiments")
     before = {root.name: _digests(root) for root in source_roots}
     scenarios = []
+    reports = {}
     for name, code in SCENARIOS:
         output = artifacts / (name + ".json")
         actual_code, result = _compare(paths["baseline"], paths[name], output, name)
+        require(result["baseline"]["sourceResult"] == str(paths["baseline"])
+                and result["candidate"]["sourceResult"] == str(paths[name]), "Unexpected regression demo pairing")
+        reports[name] = result
         scenarios.append({"id": name, "expectedExitCode": code, "actualExitCode": actual_code,
                           "outcome": result["outcome"], "counts": result["counts"],
                           "comparisonPath": str(output), "candidatePath": str(paths[name])})
+    check_suite(reports)
     require(before == {root.name: _digests(root) for root in source_roots}, "Regression comparison modified its source archives")
     index = {"regressionDemoFormatVersion": 1, "demoId": str(uuid4()), "generatedAt": datetime.now(timezone.utc).isoformat(),
              "status": "completed", "source": "synthetic", "modelCalled": False, "outputDirectory": str(directory),
@@ -148,26 +130,49 @@ def generate_regression_demo(output_dir=None):
                   "Real gates must propagate the comparison CLI's original exit code; this demo only checks fixed examples.",
                   "These synthetic observations do not measure model performance. Source archive SHA-256 values stayed unchanged.",
                   "Only these five generated comparison/summary files are CI artifacts. Source archives are not included.", ""])
-    with (artifacts / "summary.md").open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write("\n".join(lines))
-    save_json(artifacts / "index.json", index)
-    require({path.name for path in artifacts.iterdir()} == ARTIFACT_NAMES, "Unexpected regression demo artifact member")
+    files = {"summary.md": "\n".join(lines).encode("utf-8"), "index.json": _json(index)}
+    _files(artifacts, files, write=True)
+    files.update({name + ".json": _json(report) for name, report in reports.items()})
+    _inventory(artifacts, ARTIFACT_NAMES)
+    _files(artifacts, files)
+    if on_verified is not None:
+        on_verified(files)
     return index
 
 
+def publish_summary(directory, *, bundle_sha256):
+    workflow_bundle.publish_summary(directory, ARTIFACT_NAMES, bundle_sha256=bundle_sha256)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Check fixed synthetic examples of the public regression gate; never calls a model")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output-dir", help="New output directory; an existing path is never overwritten")
+    parser.add_argument("--github-output", action="store_true",
+                        help="Append the verified five-file digest to GITHUB_OUTPUT after generation.")
     args = parser.parse_args(argv)
+    phase = "Regression demo failed"
     try:
-        index = generate_regression_demo(args.output_dir)
+        if args.github_output:
+            root = _directory(_demo_directory(args.output_dir)).resolve()
+            phase = "Invalid GITHUB_OUTPUT"
+            step_output = workflow_bundle.step_file(os.environ["GITHUB_OUTPUT"], root)
+            phase = "Regression demo failed"
+            verified = []
+            index = generate_regression_demo(root, on_verified=verified.append)
+            # Do not append anything if generation fails, even after the callback.
+            phase = "Regression demo step output failed"
+            files, = verified
+            workflow_bundle.write_output(step_output, root, files, ARTIFACT_NAMES)
+        else:
+            index = generate_regression_demo(args.output_dir)
         print(json.dumps(index, ensure_ascii=False), flush=True)
         return 0
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError) as error:
+        detail = str(error) if isinstance(error, _ComparisonError) else f"{phase} ({type(error).__name__})"
         print(json.dumps({"regressionDemoFormatVersion": 1, "source": "synthetic", "modelCalled": False,
-                          "status": "error", "error": str(error)}, ensure_ascii=False), flush=True)
+                          "status": "error", "error": detail}, ensure_ascii=False), flush=True)
         return 2
 
 

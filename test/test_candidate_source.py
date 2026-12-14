@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from dsh_eval.candidate_source import IneligibleFailure, assert_source_unchanged, read_failure
 from dsh_eval.evaluate import evaluate
@@ -95,6 +96,32 @@ class CandidateSourceTests(unittest.TestCase):
         save(self.saved, None)
         with self.assertRaisesRegex(ValueError, "evaluation"):
             read_failure(self.path)
+
+    def test_saved_links_must_use_the_same_recording_and_runtime_as_the_evidence(self):
+        for key in ("runDir", "evidencePath", "runtimeReport", "inspection"):
+            with self.subTest(key=key):
+                saved = deepcopy(self.original)
+                if key == "inspection":
+                    saved["recording"]["inspection"]["runDir"] = str(self.run)
+                else:
+                    saved["association"][key] = str(self.directory / key)
+                save(self.saved, saved)
+                with self.assertRaisesRegex(ValueError, "saved evaluation association"):
+                    read_failure(self.path)
+
+    def test_external_frozen_input_is_allowed_but_another_tasks_case_is_not(self):
+        saved = deepcopy(self.original)
+        links = saved["association"]
+        other = str(uuid4())
+        links["casePath"] = f"/old/inputs/{other}/case.json"
+        save(self.saved, saved)
+        self.assertEqual(read_failure(self.path)[0]["outcome"], "failed")
+        for folder in ("tasks", "batches/batch/cases"):
+            with self.subTest(folder=folder):
+                links["casePath"] = f"/old/{folder}/{other}/case.json"
+                save(self.saved, saved)
+                with self.assertRaisesRegex(ValueError, "saved evaluation association"):
+                    read_failure(self.path)
 
     def test_passed_incomplete_and_unconfirmed_tasks_are_rejected(self):
         passed = run_synthetic_case(CASE, self.root, scenario="ticket-reconcile")
@@ -183,6 +210,16 @@ class CandidateSourceTests(unittest.TestCase):
         self.assertNotIn("batchId", source)
         self.assertNotIn("runtime.json", source["files"])
         self.assertIn("run.json", source["files"])
+        # A historical score can use an independent frozen case and a flat v1 run.
+        frozen = self.directory / "frozen.case.json"
+        save(frozen, case)
+        historical = evaluate(frozen, flat / "evidence.json")
+        save(flat / "evaluation.json", historical)
+        frozen.unlink()
+        fresh, source = read_failure(flat / "evidence.json")
+        self.assertIs(source["savedEvaluation"], True)
+        self.assertEqual(fresh["outcome"], "failed")
+        self.assertEqual(fresh["association"]["casePath"], str(flat / "case.json"))
 
     def test_untrusted_paths_and_nonfiles_are_rejected_before_evaluation(self):
         with patch("dsh_eval.candidate_source.evaluate") as scorer:

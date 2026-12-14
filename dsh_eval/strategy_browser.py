@@ -18,6 +18,7 @@ from .strategy_evidence import _association, _single_text
 from .strategy_regression import _CHANGES, _pair
 from .strategy_report import BUDGETS, FAULTS, POLICIES, _sha256
 from .strategy_versions import _version_id
+from .ticket_recovery import verify_ticket_history
 
 
 _SIDES = ("baseline", "candidate")
@@ -168,7 +169,7 @@ class _Reader:
         return archive, selected
 
 
-def _steps(raw, case, row, stopped):
+def _steps(raw, case, row, stopped, snapshot):
     admitted = row["admitted"]
     require(type(admitted) is int and 0 <= admitted <= case["budget"]["maxToolCalls"], "Invalid call count")
     kinds = ["user/message", "request/header"] + ["tool/call", "tool/result"] * (admitted + int(stopped))
@@ -182,29 +183,37 @@ def _steps(raw, case, row, stopped):
         require(part["runId"] == row["runId"] and part["sessionId"] == row["sessionId"]
                 and type(event["seq"]) is int and event["seq"] == seq and event["type"] == kind,
                 "Strategy event locator mismatch")
-        events.append(event["data"])
-    require(_single_text(events[0]) == case["input"] and events[1]["header"]["config"] == case["configRef"],
+        events.append(event)
+    require(_single_text(events[0]["data"]) == case["input"] and events[1]["data"]["header"]["config"] == case["configRef"],
             "Recorded strategy task mismatch")
-    steps, calls = [], set()
+    steps, calls, results = [], {}, {}
     for seq in range(2, 2 + 2 * (admitted + int(stopped)), 2):
-        call, message = events[seq], events[seq + 1]["message"]
+        call, message = events[seq]["data"], events[seq + 1]["data"]["message"]
         name, call_id = call["name"], call["callId"]
         args = _viewer_json(call["arguments"])
         require(name in case["environment"]["stateful"]["tools"] and isinstance(args, dict)
                 and isinstance(call_id, str) and call_id and call_id not in calls and call_id == message["toolCallId"]
                 and type(message["isError"]) is bool, "Invalid strategy call and result")
-        calls.add(call_id)
+        text = _single_text(message)
+        if stopped and seq == 2 + 2 * admitted:
+            require(message["isError"] and text == f"Error: TOOL_CALL_LIMIT_EXCEEDED: {args.get('key', name)}",
+                    "Missing strategy budget refusal")
+        else:
+            calls[call_id], results[call_id] = (events[seq], args), events[seq + 1]
         tool = {"callSeq": seq, "resultSeq": seq + 1, "name": name}
         steps.append({**tool, "seq": seq, "type": "tool/call", "arguments": args})
         steps.append({**tool, "seq": seq + 1, "type": "tool/result",
-                      "isError": message["isError"], "text": _single_text(message)})
+                      "isError": message["isError"], "text": text})
+    # Check only the recorded admissions, without running a policy or scoring assertions.
+    view = {"calls": calls, "results": results, "environmentSnapshot": snapshot}
+    verify_ticket_history(view, case["environment"], [], _single_text, source="synthetic")
     if not stopped:
-        steps.append({"seq": len(events) - 2, "type": "assistant/message", "text": _single_text(events[-2]["message"])})
-    steps.append({"seq": len(events) - 1, "type": "turn/end", "reason": events[-1]["reason"]})
+        steps.append({"seq": len(events) - 2, "type": "assistant/message", "text": _single_text(events[-2]["data"]["message"])})
+    steps.append({"seq": len(events) - 1, "type": "turn/end", "reason": events[-1]["data"]["reason"]})
     return steps
 
 
-def _recording(read, evaluation, case, row, stopped, trace):
+def _recording(read, evaluation, case, row, stopped, trace, snapshot):
     session, run = row["sessionId"], row["runId"]
     filename = PurePosixPath(trace)
     status_path = filename.with_suffix(".status.json")
@@ -227,7 +236,7 @@ def _recording(read, evaluation, case, row, stopped, trace):
             and observed["sessionId"] == session and status["error"] is None
             and observed["traceFile"] == filename.name and observed["sha256"] == status["sha256"] == hashlib.sha256(raw).hexdigest()
             and observed["writtenBytes"] == status["writtenBytes"] == len(raw), "Saved trace mismatch")
-    steps = _steps(raw, case, row, stopped)
+    steps = _steps(raw, case, row, stopped, snapshot)
     count = len(steps) + 2
     require(steps[-1]["reason"] == evaluation["execution"]["turnEndReason"]
             and all(type(item[field]) is int and item[field] == expected for item in (observed, status)
@@ -280,6 +289,7 @@ def _tickets(runtime, evidence, case, row, stopped):
               "admitted": row["admitted"], "rejected": int(stopped), "exhausted": stopped}
     require(snapshot_digest(snapshot) == evidence["environmentSnapshotSha256"]
             and snapshot["environmentSha256"] == snapshot_digest(case["environment"])
+            and _same_json(snapshot["toolBudget"], {k: v for k, v in case["budget"].items() if k != "timeoutSeconds"})
             and all(snapshot[field] == row[field] for field in ("caseRunId", "runId", "sessionId"))
             and snapshot["complete"] is (not stopped) and (not stopped or budget["limit"] == budget["admitted"])
             and _same_json(snapshot["toolCallBudget"], budget) and _same_json(runtime["supervisor"]["toolCallBudget"], budget),
@@ -346,12 +356,12 @@ def _side(reader, meta, source, pair, side):
             and evidence["runId"] == run and evidence["sessionId"] == session
             and evidence["runDir"].replace("\\", "/") == f"traces/{run}" and evidence["runtimeReport"] == "runtime.json",
             "Strategy evidence identity mismatch")
-    _association(evaluation, row)
+    _association(evaluation, evidence)
     stopped = row["executionStatus"] == "budget_exceeded"
     _saved_verdict(runtime, evidence, evaluation, row, stopped)
 
     tickets = _tickets(runtime, evidence, case, row, stopped)
-    steps = _recording(read, evaluation, case, row, stopped, trace)
+    steps = _recording(read, evaluation, case, row, stopped, trace, runtime["environmentSnapshot"])
     return {"evidenceId": reader.identifier(task / "evidence.json"), "evaluationId": reader.identifier(task / "evaluation.json"),
             "trace": {"id": reader.identifier(task / trace), "runId": run, "sessionId": session},
             "steps": steps, "tickets": tickets}

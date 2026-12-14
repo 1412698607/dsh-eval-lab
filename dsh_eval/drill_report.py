@@ -6,8 +6,8 @@ from . import strategy_experiment as experiment
 from . import strategy_regression as gate
 from .drill_runner import SCENARIOS, variants
 from .evaluate import _same
-from .formats import parse_json, require
-from .strategy_evidence import _association, _operations
+from .formats import require
+from .strategy_evidence import _operations
 from .strategy_report import BUDGETS, _table
 from .strategy_versions import _digest, assert_unchanged, load_version
 
@@ -90,8 +90,6 @@ def _observations(versions, comparisons):
         for sample in version["samples"]:
             row, steps = rows[name][sample["fault"], sample["maxToolCalls"], 1]
             _check_behavior(sample, behavior, row, steps)
-            evaluation = Path(version["directory"]) / "tasks" / sample["caseRunId"] / "evaluation.json"
-            _association(parse_json(experiment._read(evaluation).decode("utf-8")), row)
             for field, seen in identities.items():
                 require(row[field] not in seen, f"Reused drill {field}")
                 seen.add(row[field])
