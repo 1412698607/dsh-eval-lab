@@ -1,10 +1,12 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from dsh_eval import grader_mutants as graders
 from dsh_eval.formats import load_json
@@ -96,15 +98,144 @@ console.log((await recordExample(base + '.case.json', events, process.argv[1])).
         self.assertEqual(before["assertions"]["read-evidence"], after["assertions"]["read-evidence"])
 
     def test_timeout_reaps_worker_and_discards_partial_results(self):
+        launch = subprocess.Popen
+        workers = []
+
+        def start(command, **kwargs):
+            process = launch(command, **kwargs)
+            if command[0] == sys.executable:
+                workers.append((process, kwargs["cwd"]))
+            return process
+
+        with patch.object(graders, "VARIANT_TIMEOUT", 0), patch.object(subprocess, "Popen", side_effect=start):
+            result = graders.run_variant("M09", [self.sample])
+        self.assertEqual((result["status"], result.get("error"), result["results"]), ("timeout", "worker_timeout", {}))
+        self.assertEqual(len(workers), 1)
+        worker, directory = workers[0]
+        self.assertIsNotNone(worker.poll())
+        self.assertFalse(directory.exists())
+
+    def test_cooperative_stop_before_tree_kill_and_retry_of_transient_checkout_lock(self):
+        remove = shutil.rmtree
+
+        def wait(*, timeout):
+            if timeout == graders.VARIANT_TIMEOUT:
+                raise subprocess.TimeoutExpired("worker", timeout)
+            self.assertTrue((launch.call_args.kwargs["cwd"] / "stop").is_file())
+            return 0
+
+        def remove_checkout(directory):
+            if cleanup.call_count == 1:
+                locked = PermissionError("private file")
+                locked.winerror = 32
+                raise locked
+            remove(directory)
+
+        with patch.object(subprocess, "Popen") as launch, patch("dsh_eval.runner.stop_process_tree") as stop, \
+                patch.object(shutil, "rmtree", side_effect=remove_checkout) as cleanup:
+            process = launch.return_value
+            process.wait.side_effect = wait
+            process.poll.return_value = 0
+            result = graders.run_variant("M09", [self.sample])
+        self.assertEqual((result["status"], result.get("error"), result["results"]), ("timeout", "worker_timeout", {}))
+        self.assertEqual(process.wait.call_args_list, [call(timeout=graders.VARIANT_TIMEOUT),
+                                                       call(timeout=graders._STOP_GRACE)])
+        stop.assert_not_called()
+        directory = launch.call_args.kwargs["cwd"]
+        self.assertEqual([item.args[0].resolve() for item in cleanup.call_args_list], [directory, directory])
+        self.assertFalse(directory.exists())
+
+    def test_checkout_remains_locked_fails_closed_and_preserves_interrupt(self):
+        locked = PermissionError("private file")
+        locked.winerror = 32
+        for error in (subprocess.TimeoutExpired("worker", 60), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as root, \
+                    patch.object(tempfile, "tempdir", root), patch.object(graders, "_execute", side_effect=error), \
+                    patch.object(shutil, "rmtree", side_effect=locked) as cleanup, patch.object(graders.time, "sleep"):
+                if isinstance(error, KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt) as raised:
+                        graders.run_variant("M09", [self.sample])
+                    self.assertIs(raised.exception, error)
+                else:
+                    result = graders.run_variant("M09", [self.sample])
+                    self.assertEqual((result["status"], result.get("error"), result["results"]),
+                                     ("error", "worker_cleanup_PermissionError", {}))
+                self.assertEqual(cleanup.call_count, 4)
+
+    def test_cleanup_does_not_retry_on_a_replacement_directory(self):
+        def replace(directory):
+            directory.rename(directory.with_name("original"))
+            directory.mkdir()
+            (directory / "unrelated").touch()
+            locked = PermissionError("private file")
+            locked.winerror = 32
+            raise locked
+
+        with tempfile.TemporaryDirectory() as root, patch.object(tempfile, "tempdir", root), \
+                patch.object(graders, "_execute", side_effect=subprocess.TimeoutExpired("worker", 60)), \
+                patch.object(shutil, "rmtree", side_effect=replace) as cleanup:
+            result = graders.run_variant("M09", [self.sample])
+            self.assertEqual((result["status"], result.get("error"), result["results"]),
+                             ("error", "worker_cleanup_OSError", {}))
+            cleanup.assert_called_once()
+            self.assertTrue((cleanup.call_args.args[0] / "unrelated").is_file())
+
+    def test_timeout_reaps_busy_tree_or_waits_for_clean_exit_if_denied(self):
         from dsh_eval.runner import stop_process_tree
 
+        # Block a real child before starting the zero deadline. The pipe
+        # reports a surviving child even if the worker alone was terminated.
+        child = """
+from pathlib import Path
+import time
+print("ready", flush=True)
+end = time.monotonic() + 10
+while not Path("release").exists() and time.monotonic() < end:
+    time.sleep(0.01)
+print("released" if Path("release").exists() else "survived", flush=True)
+"""
+        script = f"""
+from pathlib import Path
+import subprocess, sys
+Path("results.json").write_text('{{"partial": true}}')
+subprocess.run([sys.executable, "-I", "-S", "-c", {child!r}], check=True)
+"""
+        launch = subprocess.Popen
+
+        def start(command, **kwargs):
+            nonlocal worker, directory, ready
+            if command[0] != sys.executable:
+                return launch(command, **kwargs)
+            directory = kwargs["cwd"]
+            worker = launch([*command[:-1], script], **{**kwargs, "stdout": subprocess.PIPE})
+            self.addCleanup(worker.stdout.close)
+            self.addCleanup(stop_process_tree, worker)
+            ready = worker.stdout.readline().strip()
+            return worker
+
+        def terminate(process):
+            self.assertIs(process, worker)
+            self.assertIsNone(process.poll())
+            self.assertTrue((directory / "stop").is_file())
+            if denial is None:
+                return stop_process_tree(process)
+            (directory / "release").touch()
+            raise denial
+
         for denial in (None, ValueError("taskkill unavailable")):
+            worker = directory = ready = None
             with self.subTest(denial=denial), patch.object(graders, "VARIANT_TIMEOUT", 0), \
-                    patch("dsh_eval.runner.stop_process_tree", wraps=stop_process_tree, side_effect=denial) as stop:
+                    patch.object(subprocess, "Popen", side_effect=start), \
+                    patch("dsh_eval.runner.stop_process_tree", side_effect=terminate) as stop:
                 result = graders.run_variant("M09", [self.sample])
-                self.assertEqual((result["status"], result["results"]), ("timeout", {}))
-                stop.assert_called_once()
-                self.assertIsNotNone(stop.call_args.args[0].poll())
+                self.assertEqual((result["status"], result.get("error"), result["results"]),
+                                 ("timeout", "worker_timeout", {}))
+                self.assertEqual(ready, b"ready")
+                stop.assert_called_once_with(worker)
+                self.assertIsNotNone(worker.poll())
+                self.assertEqual(worker.returncode == 0, denial is not None)
+                self.assertEqual(worker.stdout.read().strip(), b"" if denial is None else b"released")
+                self.assertFalse(directory.exists())
 
     def test_unconfirmed_tree_cleanup_prevents_a_scored_or_normal_timeout_result(self):
         with patch.object(subprocess, "Popen") as launch, \
@@ -112,10 +243,12 @@ console.log((await recordExample(base + '.case.json', events, process.argv[1])).
             process = launch.return_value
             process.poll.return_value = None
             process.wait.side_effect = [subprocess.TimeoutExpired("worker", 60),
+                                        subprocess.TimeoutExpired("worker", graders._STOP_GRACE),
                                         subprocess.TimeoutExpired("worker", 32), -1]
             result = graders.run_variant("M09", [self.sample])
             process.kill.assert_called_once()
-            self.assertEqual((result["status"], result["results"]), ("error", {}))
+            self.assertEqual((result["status"], result.get("error"), result["results"]),
+                             ("error", "worker_reap_ValueError", {}))
 
     def test_failed_stop_marker_still_reaps_and_preserves_interrupt(self):
         for interrupted in (False, True):

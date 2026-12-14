@@ -1,18 +1,23 @@
 """Run one fixed grader variant against synthetic recordings in a disposable checkout."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from .formats import load_json, require
 
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANT_TIMEOUT = 60
+_STOP_GRACE = 0.5
 _EVALUATE = "dsh_eval/evaluate.py"
 _TICKETS = "dsh_eval/ticket_recovery.py"
 WORKER_FILES = (
@@ -105,6 +110,9 @@ def _compact(result):
 
 
 def _worker():
+    stop = ROOT / "stop"
+    if stop.exists():
+        return
     from . import evaluate, ticket_recovery
 
     request = load_json(ROOT / "request.json")
@@ -115,28 +123,79 @@ def _worker():
                 "Imported grader does not match the staged variant")
     results = {}
     for sample in request["samples"]:
-        if (ROOT / "stop").exists():
+        if stop.exists():
             return
         require(load_json(sample["evidencePath"])["source"] == "synthetic", "Only synthetic samples are supported")
         results[sample["id"]] = _compact(evaluate.evaluate(sample["casePath"], sample["evidencePath"]))
     (ROOT / "results.json").write_text(json.dumps(results), encoding="utf-8")
 
 
+class _CleanupError(ValueError):
+    """Only fixed stages and known exception types can reach the report."""
+
+    def __init__(self, stage, error):
+        kinds = (PermissionError, OSError, ValueError, subprocess.TimeoutExpired, subprocess.SubprocessError)
+        kind = next(cls.__name__ for cls in kinds if isinstance(error, cls))
+        super().__init__(f"worker_{stage}_{kind}")
+
+
+def _checkout_identity(folder):
+    info = folder.lstat()
+    if (not info.st_ino or not stat.S_ISDIR(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError("Unexpected worker checkout")
+    return info
+
+
+@contextmanager
+def _checkout():
+    # TemporaryDirectory can treat a sharing violation as a permissions
+    # problem and recurse into the locked path. Retry only our own checkout.
+    folder = Path(tempfile.mkdtemp(prefix="dsh-grade-"))
+    original = _checkout_identity(folder)
+    interrupted = False
+    try:
+        yield folder.resolve()
+    except KeyboardInterrupt:
+        interrupted = True
+        raise
+    finally:
+        for attempt in range(4):
+            try:
+                if not os.path.samestat(original, _checkout_identity(folder)):
+                    raise OSError("Worker checkout replaced")
+                shutil.rmtree(folder)
+                break
+            except OSError as exc:
+                if attempt < 3 and getattr(exc, "winerror", None) in (5, 32, 33, 145):
+                    time.sleep(0.05 * 2 ** attempt)
+                    continue
+                if not interrupted:
+                    raise _CleanupError("cleanup", exc) from exc
+                break
+
+
 def _reap_worker(process, directory):
     from .runner import stop_process_tree
 
+    # Signal before taking a process-tree snapshot. A starting Python worker
+    # can then exit without launching an inspector during tree termination.
+    try:
+        (directory / "stop").touch()
+        code = process.wait(timeout=_STOP_GRACE)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    else:
+        require(code == 0, "Unconfirmed worker cleanup")
+        return
     try:
         stop_process_tree(process)
+        require(process.poll() is not None, "Worker still running")
         return
     except (OSError, ValueError, subprocess.SubprocessError):
-        # Windows may deny taskkill. Stop before the next sample and allow
-        # the current inspect to finish its own 30 s timeout.
-        try:
-            (directory / "stop").touch()
-        except OSError:
-            # Even if the stop signal cannot be written, wait and escalate
-            # to killing the worker below before releasing the checkout.
-            pass
+        # If taskkill was denied, allow the in-flight inspector to finish
+        # its own 30 s timeout. Only a clean worker exit confirms cleanup.
+        pass
     try:
         require(process.wait(timeout=32) == 0, "Unconfirmed worker cleanup")
     except subprocess.TimeoutExpired as exc:
@@ -163,13 +222,13 @@ def _execute(directory, samples, digests):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_process_options())
     try:
         code = process.wait(timeout=VARIANT_TIMEOUT)
-    finally:
-        interrupted = isinstance(sys.exception(), KeyboardInterrupt)
+    except BaseException as exc:
         try:
             _reap_worker(process, directory)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            if not interrupted:
-                raise
+        except (OSError, ValueError, subprocess.SubprocessError) as cleanup:
+            if not isinstance(exc, KeyboardInterrupt):
+                raise _CleanupError("reap", cleanup) from cleanup
+        raise
     require(code == 0, "Worker failed")
     results = load_json(directory / "results.json")
     require(isinstance(results, dict) and results.keys() == {item["id"] for item in samples}, "Incomplete results")
@@ -201,8 +260,7 @@ def run_variant(mutant_id: str | None, samples: list[dict]) -> dict:
         return {**base, "status": "invalid", "error": "invalid_samples"}
     target = _EDITS[mutant_id][0] if mutant_id is not None else None
     try:
-        with tempfile.TemporaryDirectory(prefix="dsh-grade-") as folder:
-            directory = Path(folder).resolve()
+        with _checkout() as directory:
             digests = {}
             for path in WORKER_FILES:
                 data = (ROOT / path).read_bytes()
@@ -221,6 +279,8 @@ def run_variant(mutant_id: str | None, samples: list[dict]) -> dict:
             results = _execute(directory, items, digests)
     except subprocess.TimeoutExpired:
         return {**base, "status": "timeout", "error": "worker_timeout"}
+    except _CleanupError as exc:
+        return {**base, "status": "error", "error": str(exc)}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {**base, "status": "error", "error": "worker_error"}
     return {**base, "status": "ok", "results": results}
